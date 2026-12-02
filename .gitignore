@@ -21,6 +21,8 @@ midad-workbench/screenshots/
 # Local downloaded fonts & large compiled packs (dev artifacts; manifests stay tracked)
 assets/fonts_external/
 assets/qvp_external/
+assets/tajweed_external/
+assets/s0_canonical.db
 packs/
 out/
 tmp/

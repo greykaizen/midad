@@ -161,17 +161,21 @@ object MidadLayoutEngine {
         val srcW = max(1f, contentRight - contentLeft)
         val srcH = max(1f, contentBottom - contentTop)
         val availW = max(64f, options.viewportWidth - 2f * options.paddingHorizontal)
+        val availH = max(0f, options.viewportHeight - 2f * options.paddingVertical)
         val scaleW = availW / srcW
-        val scale = if (!fitted && options.viewportHeight > 2f * options.paddingVertical) {
-            min(scaleW, (options.viewportHeight - 2f * options.paddingVertical) / srcH)
+        val hasBoundedHeight = availH > 32f
+        val scale = if (hasBoundedHeight) {
+            min(scaleW, availH / srcH)
         } else {
             scaleW
         }
 
         val totalW = max(options.viewportWidth, srcW * scale + 2f * options.paddingHorizontal)
-        val totalH = srcH * scale + 2f * options.paddingVertical
+        val scaledH = srcH * scale
+        val totalH = if (hasBoundedHeight) max(options.viewportHeight, scaledH + 2f * options.paddingVertical) else scaledH + 2f * options.paddingVertical
         val offsetX = (totalW - srcW * scale) * 0.5f - contentLeft * scale
-        val offsetY = options.paddingVertical - contentTop * scale
+        val extraH = if (hasBoundedHeight) max(0f, availH - scaledH) else 0f
+        val offsetY = options.paddingVertical + extraH * 0.25f - contentTop * scale
 
         val rects = ArrayList<DrawRect>(page.words.size / 2)
         val rules = ArrayList<DrawRule>(page.lines.size + 4)
@@ -362,7 +366,11 @@ object MidadLayoutEngine {
             }
         }
 
-        val totalH = curY - glyphTable.descender * baseScale + options.paddingVertical
+        val lastAdaptiveBaseline = curY - lineHeight
+        val totalH = max(
+            2f * options.paddingVertical,
+            lastAdaptiveBaseline - glyphTable.descender * baseScale + options.paddingVertical
+        )
         return RenderScene(
             width = options.viewportWidth,
             height = totalH,
@@ -499,7 +507,13 @@ object MidadLayoutEngine {
             curY += lineHeight
         }
 
-        val totalH = curY + options.paddingVertical
+        val lastBaseline = if (rows.isEmpty()) options.paddingVertical else curY - lineHeight
+        val bottomDescent = max((-glyphTable.descender) * scale * 1.15f, options.ayahFontScalePx * 0.40f)
+        val totalH = if (rows.isEmpty()) {
+            2f * options.paddingVertical
+        } else {
+            lastBaseline + bottomDescent + options.paddingVertical
+        }
         return RenderScene(
             width = options.viewportWidth,
             height = totalH,
