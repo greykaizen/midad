@@ -1295,11 +1295,11 @@ def compile_kfqpc_mushaf(
     ).fetchone()[0]
     ayah_facts = {r[0]: (r[1], r[2]) for r in db.execute("SELECT ayah_id, juz_no, hizb_no FROM ayahs")}
 
-    readable_by_coord: dict[tuple[int, int], str] = {}
-    for aid, wi, rtxt in db.execute(
-        "SELECT ayah_id, word_index, text FROM words WHERE script_code='uthmani'"
+    readable_by_coord: dict[tuple[int, int], tuple[str, str]] = {}
+    for aid, wi, rtt, rtxt in db.execute(
+        "SELECT ayah_id, word_index, token_type, text FROM words WHERE script_code='uthmani'"
     ):
-        readable_by_coord[(aid, wi)] = rtxt
+        readable_by_coord[(aid, wi)] = (rtt, rtxt)
 
     ayah_ordered_words: dict[int, list[tuple[int, str, str]]] = {}
     for aid, wi, tt, txt in db.execute(
@@ -1392,10 +1392,10 @@ def compile_kfqpc_mushaf(
                 glyph_idx_by_sig[sig] = existing
             return existing
 
-        mar_unique_words: list[MarUniqueWord] = []
-        mar_unique_key_map: dict[tuple, int] = {}
-        mar_ayah_tokens: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        page_ayah_bounds: dict[int, tuple[int, int]] = {}
+        surah_page_bounds: dict[int, list[int]] = {}
         v4_span_groups_map: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
+        all_ayah_tokens: dict[tuple[int, int], list[tuple[int, str]]] = {}
 
         for pno in selected_pages:
             ttf_path = page_ttf(pno)
@@ -1502,7 +1502,7 @@ def compile_kfqpc_mushaf(
                 line_left, line_right = float("inf"), float("-inf")
 
                 for (aid, wi, ttype_str, wt), (w_adv, w_steps) in zip(lwords, shaped):
-                    readable_txt = readable_by_coord.get((aid, wi), wt)
+                    readable_type, readable_txt = readable_by_coord.get((aid, wi), (ttype_str, wt))
                     scaled_adv = w_adv * scale_x
                     word_left_x = cur_right - scaled_adv
                     first_g_idx = len(map_glyphs)
@@ -1570,21 +1570,19 @@ def compile_kfqpc_mushaf(
                     if word_layer_spans:
                         v4_span_groups_map[(sno_w, ano_w, wpos_w)] = word_layer_spans
 
-                    m_tight = (
-                        (0.0, -p_asc, w_adv, -p_desc) if m_x0 == float("inf") else (m_x0, m_y0, m_x1, m_y1)
-                    )
-                    m_key = (
-                        ttype_str,
-                        readable_txt,
-                        tuple((ms.glyph_idx, int(round(ms.x_advance)), ms.char_start) for ms in mar_steps),
-                    )
-                    mu_idx = mar_unique_key_map.get(m_key)
-                    if mu_idx is None:
-                        mu_idx = len(mar_unique_words)
-                        mar_unique_words.append(MarUniqueWord(readable_txt, w_adv, m_tight, mar_steps))
-                        mar_unique_key_map[m_key] = mu_idx
-                    tcode = TOKEN_TYPE_CODE.get(ttype_str, 0)
-                    mar_ayah_tokens.setdefault((sno_w, ano_w), []).append((mu_idx, tcode))
+                    tcode = TOKEN_TYPE_CODE.get(readable_type, 0)
+                    all_ayah_tokens.setdefault((sno_w, ano_w), []).append((wpos_w, readable_txt))
+                    akey = sno_w * 1000 + ano_w
+                    if pno not in page_ayah_bounds:
+                        page_ayah_bounds[pno] = (akey, akey)
+                    else:
+                        lo_a, hi_a = page_ayah_bounds[pno]
+                        page_ayah_bounds[pno] = (min(lo_a, akey), max(hi_a, akey))
+                    if sno_w not in surah_page_bounds:
+                        surah_page_bounds[sno_w] = [pno, pno]
+                    else:
+                        surah_page_bounds[sno_w][0] = min(surah_page_bounds[sno_w][0], pno)
+                        surah_page_bounds[sno_w][1] = max(surah_page_bounds[sno_w][1], pno)
 
                     w_box = (
                         (word_left_x, baseline_y - p_asc, word_left_x + scaled_adv, baseline_y - p_desc)
@@ -1629,12 +1627,39 @@ def compile_kfqpc_mushaf(
                     )
                 )
 
+            # Pack only this page's glyphs into pXXX.glyphs.midad so mobile never decodes a 108MB monolith!
+            local_glyphs: list[MagGlyphEntry] = []
+            local_remap: dict[int, int] = {}
+            local_map_glyphs: list[MapGlyphPlacement] = []
+            for gl in map_glyphs:
+                lidx = local_remap.get(gl.glyph_idx)
+                if lidx is None:
+                    lidx = len(local_glyphs)
+                    local_remap[gl.glyph_idx] = lidx
+                    local_glyphs.append(glyph_entries[gl.glyph_idx])
+                local_map_glyphs.append(
+                    MapGlyphPlacement(
+                        glyph_idx=lidx,
+                        x=gl.x,
+                        y=gl.y,
+                        char_start=gl.char_start,
+                        char_end=gl.char_end,
+                        flags=gl.flags,
+                        cluster_letter_count=gl.cluster_letter_count,
+                    )
+                )
+
             (pages_dir / f"p{pno:03d}.mpage").write_bytes(
-                encode_map1(quant, pno, page_width, page_height, map_lines, map_words, map_glyphs)
+                encode_map1(quant, pno, page_width, page_height, map_lines, map_words, local_map_glyphs)
+            )
+            (pages_dir / f"p{pno:03d}.glyphs.midad").write_bytes(
+                encode_mag1(quant, upem, ascender, descender, local_glyphs, [])
             )
 
-        mag_bytes = encode_mag1(quant, upem, ascender, descender, glyph_entries, [])
-        (out_dir / "glyphs.midad").write_bytes(mag_bytes)
+        # Clean up any legacy monolithic Class C glyphs/ayah runs to keep debug APKs fast and slim
+        legacy_mag = out_dir / "glyphs.midad"
+        if legacy_mag.exists():
+            legacy_mag.unlink()
 
         mas_bytes = b""
         if is_v4 and v4_span_groups_map:
@@ -1642,7 +1667,15 @@ def compile_kfqpc_mushaf(
             mas_bytes = encode_mas1(pua_script, text_sha256, span_groups)
             (out_dir / "spans.midad").write_bytes(mas_bytes)
 
+        page_index = {
+            "editionId": edition_id,
+            "surahPages": {str(k): v for k, v in sorted(surah_page_bounds.items())},
+            "pageAyahBounds": {str(pno): [lo, hi] for pno, (lo, hi) in sorted(page_ayah_bounds.items())},
+        }
+        (out_dir / "page_index.json").write_text(json.dumps(page_index, separators=(",", ":")))
+
         total_pages_bytes = sum(f.stat().st_size for f in pages_dir.glob("*.mpage"))
+        total_page_glyphs_bytes = sum(f.stat().st_size for f in pages_dir.glob("*.glyphs.midad"))
         meta = {
             "format": "MIDAD1",
             "kind": "mushaf",
@@ -1652,6 +1685,7 @@ def compile_kfqpc_mushaf(
             "displayName": spec.display_name,
             "tradition": "uthmani",
             "scriptCode": pua_script,
+            "pagedGlyphs": True,
             "pageCount": len(selected_pages),
             "unitsPerEm": upem,
             "ascender": ascender,
@@ -1662,20 +1696,19 @@ def compile_kfqpc_mushaf(
             "supportsTajweed": bool(is_v4),
             "textSha256": text_sha256,
             "sizes": {
-                "glyphsBytes": len(mag_bytes),
+                "glyphsBytes": total_page_glyphs_bytes,
                 "pagesBytes": total_pages_bytes,
                 "spansBytes": len(mas_bytes),
             },
         }
         (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
 
-        # Emit companion Ayah runs pack sharing mushaf/<edition_id>/glyphs.midad when compiling full 604p!
+        ayah_out = REPO_ROOT / "packs" / "ayah" / edition_id
         if page_range is None:
-            ayah_out = REPO_ROOT / "packs" / "ayah" / edition_id
             ayah_out.mkdir(parents=True, exist_ok=True)
-            mar_ayahs = [MarAyahEntry(s, a, toks) for (s, a), toks in sorted(mar_ayah_tokens.items())]
-            mar_bytes = encode_mar1(quant, edition_id, "uthmani", readable_sha256, mar_unique_words, mar_ayahs)
-            (ayah_out / "runs.midad").write_bytes(mar_bytes)
+            for ob in ("glyphs.midad", "runs.midad"):
+                if (ayah_out / ob).exists():
+                    (ayah_out / ob).unlink()
             ayah_mas_bytes = (
                 encode_mas1("uthmani", readable_sha256, [(s, a, wp, sp) for (s, a, wp), sp in sorted(v4_span_groups_map.items())])
                 if (is_v4 and v4_span_groups_map)
@@ -1691,11 +1724,12 @@ def compile_kfqpc_mushaf(
                 "tradition": "uthmani",
                 "scriptCode": "uthmani",
                 "sharedGlyphsMushaf": edition_id,
+                "pagedGlyphs": True,
                 "unitsPerEm": upem,
                 "ascender": ascender,
                 "descender": descender,
-                "ayahCount": len(mar_ayahs),
-                "uniqueWordCount": len(mar_unique_words),
+                "ayahCount": len(all_ayah_tokens),
+                "uniqueWordCount": sum(len(v) for v in all_ayah_tokens.values()),
                 "uniqueGlyphCount": len(glyph_entries),
                 "cutLigatureCount": 0,
                 "supportsTajweed": bool(is_v4),
@@ -1704,7 +1738,7 @@ def compile_kfqpc_mushaf(
                 "textSha256": readable_sha256,
                 "sizes": {
                     "glyphsBytes": 0,
-                    "runsBytes": len(mar_bytes),
+                    "runsBytes": 0,
                     "spansBytes": len(ayah_mas_bytes),
                 },
             }

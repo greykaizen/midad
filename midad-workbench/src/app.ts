@@ -3,7 +3,7 @@ import { MidadJsBridge } from "/midad-js/midad-midad-core.mjs";
 const bridge = MidadJsBridge.getInstance();
 
 interface CatalogMeta {
-  ayah: Array<{ fontId: string; displayName: string; tradition: string; scriptCode: string; supportsTajweed: boolean; sharedGlyphsMushaf?: string }>;
+  ayah: Array<{ fontId: string; displayName: string; tradition: string; scriptCode: string; supportsTajweed: boolean; sharedGlyphsMushaf?: string; pagedGlyphs?: boolean }>;
   mushaf: Array<{
     editionId: string;
     mushafCode: string;
@@ -13,6 +13,7 @@ interface CatalogMeta {
     scriptCode: string;
     ruledLines: boolean;
     supportsTajweed: boolean;
+    pagedGlyphs?: boolean;
     pageCount: number;
   }>;
   ornaments: {
@@ -225,10 +226,14 @@ async function renderCurrent() {
   let tDecodeEnd = t0;
 
   if (state.surface === "mushaf") {
-    primaryKey = `mushaf:${state.edition}`;
-    primaryTable = await getMag(primaryKey, `/packs/mushaf/${state.edition}/glyphs.midad`);
-    const pageHandle = await getPage(state.edition, state.page);
     const meta = catalog.mushaf.find((m) => m.editionId === state.edition);
+    const pad = String(state.page).padStart(3, "0");
+    primaryKey = meta?.pagedGlyphs ? `mushaf:${state.edition}:p${pad}` : `mushaf:${state.edition}`;
+    const magUrl = meta?.pagedGlyphs
+      ? `/packs/mushaf/${state.edition}/pages/p${pad}.glyphs.midad`
+      : `/packs/mushaf/${state.edition}/glyphs.midad`;
+    primaryTable = await getMag(primaryKey, magUrl);
+    const pageHandle = await getPage(state.edition, state.page);
     const tajHandle = meta?.supportsTajweed ? await getMas(`/packs/mushaf/${state.edition}/spans.midad`) : null;
     tDecodeEnd = performance.now();
 

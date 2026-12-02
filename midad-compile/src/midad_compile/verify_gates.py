@@ -174,31 +174,27 @@ def verify_gate_g1() -> dict:
         results[fid] = {"script": sc, "ayahs": len(mar["ayahs"]), "words": word_total}
 
     for cid in ("kfqpc_v1", "kfqpc_v4"):
+        mdir = PACKS_DIR / "mushaf" / cid
         pdir = PACKS_DIR / "ayah" / cid
-        if not (pdir / "runs.midad").exists():
+        if not (mdir / "page_index.json").exists():
             continue
-        mar = decode_mar1((pdir / "runs.midad").read_bytes())
         meta = json.loads((pdir / "meta.json").read_text())
-        assert mar["scriptCode"] == "uthmani", f"G1 script mismatch in {cid}"
-        assert mar["textSha256"] == script_sha["uthmani"], f"G1 SHA mismatch in MAR1 for {cid}"
         assert meta["textSha256"] == script_sha["uthmani"], f"G1 SHA mismatch in meta.json for {cid}"
-        assert len(mar["ayahs"]) == 6236, f"G1 ayah count != 6236 for {cid}"
-        shared_id = meta.get("sharedGlyphsMushaf")
-        assert shared_id == cid
-        mag = decode_mag1((PACKS_DIR / "mushaf" / shared_id / "glyphs.midad").read_bytes())
-        uwords = mar["uniqueWords"]
-        for uw in uwords:
-            assert uw["steps"], f"G1 empty steps in {cid}: {uw['text']!r}"
-            assert all(0 <= st["glyph_idx"] < len(mag.glyphs) for st in uw["steps"])
+        reconstructed_ayahs: dict[tuple[int, int], list[str]] = {}
+        page_files = sorted((mdir / "pages").glob("p*.mpage"))
+        for pf in page_files:
+            pg = decode_map1(pf.read_bytes())
+            pg_mag = decode_mag1((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes())
+            for w in pg["words"]:
+                reconstructed_ayahs.setdefault((w["surah_no"], w["ayah_no"]), []).append(w["text"])
+                for gi in range(w["first_glyph_idx"], w["first_glyph_idx"] + w["glyph_count"]):
+                    assert 0 <= pg["glyphs"][gi]["glyph_idx"] < len(pg_mag.glyphs)
+        assert len(reconstructed_ayahs) == 6236, f"G1 ayah count != 6236 for {cid}"
         word_total = 0
-        for ar in mar["ayahs"]:
-            s, a = ar["surah"], ar["ayah"]
-            reconstructed = [uwords[uidx]["text"] for uidx, _tt in ar["tokens"]]
-            assert reconstructed == words_by_script_ayah[("uthmani", s, a)], (
-                f"G1 word mismatch in {cid} at {s}:{a}"
-            )
-            word_total += len(reconstructed)
-        results[cid] = {"script": "uthmani", "ayahs": len(mar["ayahs"]), "words": word_total}
+        for (s, a), toks in sorted(reconstructed_ayahs.items()):
+            assert toks == words_by_script_ayah[("uthmani", s, a)], f"G1 word mismatch in {cid} at {s}:{a}"
+            word_total += len(toks)
+        results[cid] = {"script": "uthmani", "ayahs": len(reconstructed_ayahs), "words": word_total}
     return results
 
 
@@ -218,13 +214,18 @@ def verify_gate_g2() -> dict:
         if not mdir.is_dir():
             continue
         eid = mdir.name
-        mag = decode_mag1((mdir / "glyphs.midad").read_bytes())
+        is_paged = (mdir / "pages" / "p001.glyphs.midad").exists()
+        shared_mag = None if is_paged else decode_mag1((mdir / "glyphs.midad").read_bytes())
         meta = json.loads((mdir / "meta.json").read_text())
         page_files = sorted((mdir / "pages").glob("p*.mpage"))
         assert len(page_files) == meta["pageCount"], f"G2 pageCount mismatch for {eid}"
         total_words = 0
+        total_glyphs = 0 if is_paged else len(shared_mag.glyphs)
         for pf in page_files:
             pg = decode_map1(pf.read_bytes())
+            mag = decode_mag1((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes()) if is_paged else shared_mag
+            if is_paged:
+                total_glyphs += len(mag.glyphs)
             assert pg["pageWidth"] > 0 and pg["pageHeight"] > 0
             assert pg["lines"], f"Empty lines in {eid}/{pf.name}"
             for gl in pg["glyphs"]:
@@ -243,7 +244,7 @@ def verify_gate_g2() -> dict:
                         )
             assert covered == len(pg["words"]), f"Uncovered words in {eid}/{pf.name}"
             total_words += len(pg["words"])
-        mushaf_results[eid] = {"pages": len(page_files), "words": total_words, "glyphs": len(mag.glyphs)}
+        mushaf_results[eid] = {"pages": len(page_files), "words": total_words, "glyphs": total_glyphs}
     return mushaf_results
 
 
@@ -291,36 +292,40 @@ def verify_gate_g3(samples_per_font: int = 8) -> dict:
     # Also spot-check Class C kfqpc_v1 page 1 & page 42 glyphs
     kfq_dir = PACKS_DIR / "mushaf" / "kfqpc_v1"
     if kfq_dir.exists():
-        kmag = decode_mag1((kfq_dir / "glyphs.midad").read_bytes())
         max_k_err = 0.0
         checked_k = 0
-        for g in kmag.glyphs:
-            pno = g.native_gid >> 16
-            gid = g.native_gid & 0xFFFF
-            if pno not in (1, 42) or g.variant_tag != 100 or len(g.commands) < 10:
-                continue
+        for pno in (1, 42):
+            pmag_path = kfq_dir / "pages" / f"p{pno:03d}.glyphs.midad"
+            kmag = decode_mag1((pmag_path if pmag_path.exists() else kfq_dir / "glyphs.midad").read_bytes())
             ttf_path = FONTS_BY_ID["kfqpc_v1"].resolved_path() / f"qpc_page_{pno}.TTF"
             ft_face = freetype.Face(str(ttf_path))
             ft_face.set_pixel_sizes(0, px_upem)
-            ft_face.load_glyph(
-                gid, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP
-            )
-            bm = ft_face.glyph.bitmap
-            if bm.width == 0 or bm.rows == 0:
-                continue
-            ft_mask = np.array(bm.buffer, dtype=np.uint8).reshape(bm.rows, bm.width) >= 128
-            m_mask = rasterize_nonzero_winding(
-                [g.commands],
-                px_upem / kmag.units_per_em,
-                bm.width,
-                bm.rows,
-                float(ft_face.glyph.bitmap_left),
-                float(-ft_face.glyph.bitmap_top),
-            )
-            err = _core_pixel_diff_pct(ft_mask, m_mask)
-            max_k_err = max(max_k_err, err)
-            assert err <= 0.05, f"G3 kfqpc_v1 raster diff {err:.4f}% > 0.05% p{pno} gid={gid}"
-            checked_k += 1
+            for g in kmag.glyphs:
+                gpno = g.native_gid >> 16
+                gid = g.native_gid & 0xFFFF
+                if gpno != pno or g.variant_tag != 100 or len(g.commands) < 10:
+                    continue
+                ft_face.load_glyph(
+                    gid, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP
+                )
+                bm = ft_face.glyph.bitmap
+                if bm.width == 0 or bm.rows == 0:
+                    continue
+                ft_mask = np.array(bm.buffer, dtype=np.uint8).reshape(bm.rows, bm.width) >= 128
+                m_mask = rasterize_nonzero_winding(
+                    [g.commands],
+                    px_upem / kmag.units_per_em,
+                    bm.width,
+                    bm.rows,
+                    float(ft_face.glyph.bitmap_left),
+                    float(-ft_face.glyph.bitmap_top),
+                )
+                err = _core_pixel_diff_pct(ft_mask, m_mask)
+                max_k_err = max(max_k_err, err)
+                assert err <= 0.05, f"G3 kfqpc_v1 raster diff {err:.4f}% > 0.05% p{pno} gid={gid}"
+                checked_k += 1
+                if checked_k >= 6:
+                    break
             if checked_k >= 6:
                 break
         results["kfqpc_v1"] = {"checked": checked_k, "maxCoreErrPct": round(max_k_err, 5)}
