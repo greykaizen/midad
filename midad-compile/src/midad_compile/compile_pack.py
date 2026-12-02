@@ -111,18 +111,22 @@ class GlyphPool:
         self.index_by_key[key] = idx
         return idx
 
-    def intern_scaled(self, gid: int, scale_x: float) -> int:
+    def intern_entry_scaled(self, base_idx: int, scale_x: float) -> tuple[int, float]:
         if abs(scale_x - 1.0) < 0.005:
-            return self.intern(gid, 100)
-        vtag = 1000 + int(round(scale_x * 1000))
-        key = (gid, vtag)
+            return base_idx, 1.0
+        base_entry = self.entries[base_idx]
+        if base_entry.variant_tag >= 2000:
+            return base_idx, scale_x
+        sx_pct = max(30, min(99, int(round(scale_x * 100.0))))
+        # Pack (sclx_variant, sx_pct) inside uint16 (< 65535): max = 10000 + 195*100 + 99 = 29599
+        vtag = 10000 + ((base_entry.variant_tag % 200) * 100) + sx_pct
+        key = (base_entry.native_gid, vtag)
+        sx = sx_pct / 100.0
         existing = self.index_by_key.get(key)
         if existing is not None:
-            return existing
-        base_idx = self.intern(gid, 100)
-        sx = (vtag - 1000) / 1000.0
-        scaled_cmds = _transform_cmds(self.entries[base_idx].commands, sx, 0.0, 0.0, 1.0, 0.0, 0.0)
-        return self.intern_commands(gid, vtag, scaled_cmds)
+            return existing, sx
+        scaled_cmds = _transform_cmds(base_entry.commands, sx, 0.0, 0.0, 1.0, 0.0, 0.0)
+        return self.intern_commands(base_entry.native_gid, vtag, scaled_cmds), sx
 
     def intern_uniform_scaled(self, gid: int, scale_xy: float) -> int:
         vtag = 2000 + int(round(scale_xy * 1000))
@@ -152,9 +156,18 @@ class GlyphPool:
 
 
 AYAH_MARKER_U06DD_LTR_FONTS = frozenset(
-    {"dk_madina_v2", "amiri_quran", "scheherazade_clean", "noto_naskh_clean"}
+    {
+        "dk_madina_v2",
+        "dk_old_madina",
+        "amiri_quran",
+        "scheherazade_clean",
+        "noto_naskh_clean",
+        "noto_nastaliq_clean",
+    }
 )
 _ARABIC_TO_EXT_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩0123456789", "۰۱۲۳۴۵۶۷۸۹۰۱۲۳۴۵۶۷۸۹")
+_WESTERN_TO_ARABIC_INDIC = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+_EMPTY_ROSETTE_CACHE: dict[str, tuple[float, list[tuple]]] = {}
 
 
 def _prepare_shape_input(text: str, token_type: str, font_id: str) -> tuple[str, str | None, bool]:
@@ -252,6 +265,82 @@ def _shape_indopak_multi_rosette(
     return r_adv, r_bb, steps
 
 
+def _shape_kfgqpc_taha_rosette(
+    hb_font: hb.Font,
+    pool: GlyphPool,
+    digits: str,
+    variant_tag: int,
+) -> tuple[float, tuple[float, float, float, float], list[MarGlyphStep]] | None:
+    """Borrow circular uni06DD frame from UthmanicHafs1Ver18 (UPEM 2048) and center Taha Arabic digits inside it."""
+    if "v18" not in _EMPTY_ROSETTE_CACHE:
+        v18_path = FONTS_BY_ID["uthmani_hafs_v18"].resolved_path()
+        if not v18_path.exists():
+            return None
+        vf = hb.Font(hb.Face(hb.Blob.from_file_path(str(v18_path))))
+        rgid = vf.get_nominal_glyph(0x06DD)
+        if not rgid:
+            return None
+        rcmds: list[tuple] = []
+        vf.draw_glyph(rgid, _make_draw_funcs(), rcmds)
+        _EMPTY_ROSETTE_CACHE["v18"] = (float(vf.get_glyph_h_advance(rgid)), rcmds)
+    r_adv, r_cmds = _EMPTY_ROSETTE_CACHE["v18"]
+    r_idx = pool.intern_commands(990600, variant_tag, r_cmds)
+    r_bb = pool.entries[r_idx].bbox
+
+    ar_digits = digits.translate(_WESTERN_TO_ARABIC_INDIC)
+    dbuf = hb.Buffer()
+    dbuf.add_str(ar_digits)
+    dbuf.direction = "ltr"
+    dbuf.script = "arab"
+    dbuf.language = "ar"
+    hb.shape(hb_font, dbuf)
+    d_infos = dbuf.glyph_infos or ()
+    d_poss = dbuf.glyph_positions or ()
+    if not d_infos:
+        return None
+
+    scale_xy = 0.56 if len(ar_digits) == 1 else (0.46 if len(ar_digits) == 2 else 0.36)
+    raw_adv = sum(float(p.x_advance) for p in d_poss)
+    scaled_tot_w = raw_adv * scale_xy
+    cx = 0.5 * (r_bb[0] + r_bb[2])
+    cy_up = -0.5 * (r_bb[1] + r_bb[3])
+    start_x = cx - 0.5 * scaled_tot_w
+
+    steps = [
+        MarGlyphStep(
+            glyph_idx=r_idx,
+            x_advance=r_adv,
+            x_offset=0.0,
+            y_offset=0.0,
+            char_start=0,
+            char_end=len(digits),
+            flags=0,
+            cluster_letter_count=1,
+        )
+    ]
+    cur_dx = 0.0
+    for dinfo, dpos in zip(d_infos, d_poss):
+        dg_idx = pool.intern_uniform_scaled(dinfo.codepoint, scale_xy)
+        dgb = pool.entries[dg_idx].bbox
+        d_cy_up = -0.5 * (dgb[1] + dgb[3]) if dgb[3] > dgb[1] else 0.0
+        xo = (start_x + cur_dx + float(dpos.x_offset) * scale_xy) - r_adv
+        yo = cy_up - d_cy_up + float(dpos.y_offset) * scale_xy
+        steps.append(
+            MarGlyphStep(
+                glyph_idx=dg_idx,
+                x_advance=0.0,
+                x_offset=xo,
+                y_offset=yo,
+                char_start=min(dinfo.cluster, len(digits) - 1),
+                char_end=min(dinfo.cluster + 1, len(digits)),
+                flags=0,
+                cluster_letter_count=1,
+            )
+        )
+        cur_dx += float(dpos.x_advance) * scale_xy
+    return r_adv, r_bb, steps
+
+
 def _shape_word_steps(
     hb_font: hb.Font,
     pool: GlyphPool,
@@ -265,6 +354,12 @@ def _shape_word_steps(
         clean_digits = text.replace("\u06dd", "").strip()
         if len(clean_digits) >= 2:
             fixed = _shape_indopak_multi_rosette(hb_font, pool, clean_digits, variant_tag)
+            if fixed is not None:
+                return fixed
+    if font_id == "kfgqpc_uthman_taha" and token_type == "ayah_marker":
+        clean_digits = text.replace("\u06dd", "").strip()
+        if clean_digits:
+            fixed = _shape_kfgqpc_taha_rosette(hb_font, pool, clean_digits, variant_tag)
             if fixed is not None:
                 return fixed
 
@@ -301,8 +396,30 @@ def _shape_word_steps(
         cs = info.cluster
         ce = cluster_end_map.get(cs, len(shaped_text))
         cluster_slice = shaped_text[cs:ce]
+        x_adv = float(pos.x_advance)
+        if font_id == "kfgqpc_uthman_taha" and not g_entry.commands:
+            for ch_mark, (cp_mark, pseudo_gid) in (("\u06de", (0x06DE, 990601)), ("\u06e9", (0x06E9, 990602))):
+                if ch_mark not in cluster_slice:
+                    continue
+                cache_k = f"v18_{cp_mark:04x}"
+                if cache_k not in _EMPTY_ROSETTE_CACHE:
+                    v18_path = FONTS_BY_ID["uthmani_hafs_v18"].resolved_path()
+                    if v18_path.exists():
+                        vf = hb.Font(hb.Face(hb.Blob.from_file_path(str(v18_path))))
+                        ogid = vf.get_nominal_glyph(cp_mark)
+                        if ogid:
+                            ocmds: list[tuple] = []
+                            vf.draw_glyph(ogid, _make_draw_funcs(), ocmds)
+                            _EMPTY_ROSETTE_CACHE[cache_k] = (float(vf.get_glyph_h_advance(ogid)), ocmds)
+                if cache_k in _EMPTY_ROSETTE_CACHE:
+                    o_adv, o_cmds = _EMPTY_ROSETTE_CACHE[cache_k]
+                    g_idx = pool.intern_commands(pseudo_gid, variant_tag, o_cmds)
+                    g_entry = pool.entries[g_idx]
+                    if x_adv <= 0.0:
+                        x_adv = o_adv
+                break
         base_letters = sum(1 for ch in cluster_slice if _is_base_letter(ch))
-        is_mark = base_letters == 0 and pos.x_advance == 0 and token_type != "ayah_marker"
+        is_mark = base_letters == 0 and x_adv == 0 and token_type != "ayah_marker"
         is_lig = allow_cut and base_letters > 1
 
         if is_lig:
@@ -321,7 +438,7 @@ def _shape_word_steps(
         steps.append(
             MarGlyphStep(
                 glyph_idx=g_idx,
-                x_advance=float(pos.x_advance),
+                x_advance=x_adv,
                 x_offset=float(pos.x_offset),
                 y_offset=float(pos.y_offset),
                 char_start=min(cs, len(text)),
@@ -330,7 +447,7 @@ def _shape_word_steps(
                 cluster_letter_count=max(1, base_letters),
             )
         )
-        pen_x += float(pos.x_advance)
+        pen_x += x_adv
 
     if min_x == float("inf"):
         tight = (0.0, 0.0, pen_x, 0.0)
@@ -526,8 +643,22 @@ def compile_mushaf_pack(
 
     # Determine canonical Mushaf design width & nominal line height in font units
     nominal_word_gap = 0.22 * upem
+    overhang_pad = 0.14 * upem
     line_pitch = (ascender - descender) * (1.28 if spec.tradition != "indopak" else 1.38)
     sample_widths: list[float] = []
+    # Base shape cache shared across sampling & page emission so overhang-aware widths match
+    base_word_cache: dict[tuple[str, str], tuple[float, tuple[float, float, float, float], list[MarGlyphStep]]] = {}
+
+    def _pair_gaps_fu(shaped_list: list[tuple[float, tuple[float, float, float, float], list[MarGlyphStep]]], base_g: float) -> list[float]:
+        gaps_out: list[float] = []
+        for idx_p in range(len(shaped_list) - 1):
+            a_adv, a_bb, _ = shaped_list[idx_p]
+            b_adv, b_bb, _ = shaped_list[idx_p + 1]
+            left_ov = max(0.0, -a_bb[0])
+            right_ov = max(0.0, b_bb[2] - b_adv)
+            gaps_out.append(max(base_g, left_ov + right_ov + overhang_pad))
+        return gaps_out
+
     for pno in sorted(pages_map.keys())[2:60]:
         for row in pages_map[pno]:
             if row[2] != "ayah" or row[3]:
@@ -542,28 +673,26 @@ def compile_mushaf_pack(
                 tot, _ = _measure_word_advances_at_sclx(
                     hb_font, [(w[2], w[3]) for w in lwords], 100.0, font_id
                 )
+                sample_widths.append(tot + max(0, len(lwords) - 1) * nominal_word_gap)
             else:
-                buf_adv = 0.0
+                sw_list = []
                 for _, _, tt, wt in lwords:
-                    st_txt, f_dir, _ = _prepare_shape_input(wt, tt, font_id)
-                    b = hb.Buffer(); b.add_str(st_txt)
-                    if f_dir is not None:
-                        b.direction = f_dir; b.script = "arab"; b.language = "ar"
-                    else:
-                        b.guess_segment_properties()
-                    hb.shape(hb_font, b)
-                    buf_adv += sum(p.x_advance for p in b.glyph_positions)
-                tot = buf_adv
-            sample_widths.append(tot + max(0, len(lwords) - 1) * nominal_word_gap)
+                    kw = (tt, wt)
+                    c = base_word_cache.get(kw)
+                    if c is None:
+                        c = _shape_word_steps(hb_font, pool, wt, variant_tag=100, token_type=tt, font_id=font_id)
+                        base_word_cache[kw] = c
+                    sw_list.append(c)
+                pg = _pair_gaps_fu(sw_list, nominal_word_gap)
+                r0 = max(0.0, sw_list[0][1][2] - sw_list[0][0])
+                lN = max(0.0, -sw_list[-1][1][0])
+                sample_widths.append(r0 + sum(x[0] for x in sw_list) + sum(pg) + lN)
 
     sample_widths.sort()
     target_width_fu = sample_widths[int(len(sample_widths) * 0.98)] if sample_widths else (13.0 * upem)
     margin_x = 0.6 * upem
     margin_y = 0.8 * upem
     page_width = target_width_fu + 2 * margin_x
-
-    # Base shape cache for non-variable fonts
-    base_word_cache: dict[tuple[str, str], tuple[float, tuple[float, float, float, float], list[MarGlyphStep]]] = {}
 
     selected_pages = sorted(pages_map.keys())
     if page_range is not None:
@@ -650,32 +779,36 @@ def compile_mushaf_pack(
 
             sum_adv = sum(s[0] for s in shaped_words)
             n_gaps = max(0, len(lwords) - 1)
-            natural_w = sum_adv + n_gaps * nominal_word_gap
+            first_r_ov = max(0.0, shaped_words[0][1][2] - shaped_words[0][0]) if shaped_words else 0.0
+            last_l_ov = max(0.0, -shaped_words[-1][1][0]) if shaped_words else 0.0
+            req_gaps = _pair_gaps_fu(shaped_words, nominal_word_gap)
+            natural_w = first_r_ov + sum_adv + sum(req_gaps) + last_l_ov
 
             if is_centered or len(lwords) <= 1:
-                gap = nominal_word_gap
+                pair_gaps = req_gaps
                 scale_x = min(1.0, target_width_fu / natural_w) if natural_w > target_width_fu else 1.0
                 line_total_w = natural_w * scale_x
-                right_x = page_width * 0.5 + line_total_w * 0.5
+                right_x = page_width * 0.5 + line_total_w * 0.5 - first_r_ov * scale_x
             else:
-                # If line fills >= 65% of target width, justify cleanly across margins
                 fill_ratio = natural_w / target_width_fu
                 if fill_ratio >= 0.65 and natural_w <= target_width_fu:
-                    extra = target_width_fu - sum_adv
-                    gap = min(0.55 * upem, extra / n_gaps)
+                    extra_per_gap = min(0.35 * upem, (target_width_fu - natural_w) / n_gaps)
+                    pair_gaps = [g + extra_per_gap for g in req_gaps]
                     scale_x = 1.0
                 elif natural_w > target_width_fu:
-                    min_gap = 0.08 * upem
-                    if sum_adv + n_gaps * min_gap <= target_width_fu:
-                        gap = (target_width_fu - sum_adv) / n_gaps
+                    min_req_gaps = _pair_gaps_fu(shaped_words, 0.08 * upem)
+                    min_w = first_r_ov + sum_adv + sum(min_req_gaps) + last_l_ov
+                    if min_w <= target_width_fu and n_gaps > 0:
+                        extra_per_gap = (target_width_fu - min_w) / n_gaps
+                        pair_gaps = [g + extra_per_gap for g in min_req_gaps]
                         scale_x = 1.0
                     else:
-                        gap = min_gap
-                        scale_x = target_width_fu / (sum_adv + n_gaps * gap)
+                        pair_gaps = min_req_gaps
+                        scale_x = target_width_fu / max(1.0, min_w)
                 else:
-                    gap = nominal_word_gap
+                    pair_gaps = req_gaps
                     scale_x = 1.0
-                right_x = page_width - margin_x
+                right_x = page_width - margin_x - first_r_ov * scale_x
 
             first_word_idx = len(map_words)
             cur_right = right_x
@@ -684,7 +817,7 @@ def compile_mushaf_pack(
             line_c_left = float("inf")
             line_c_right = float("-inf")
 
-            for (aid, wi, ttype_str, wt), (w_adv, _wtight, w_steps) in zip(lwords, shaped_words):
+            for w_pos_in_line, ((aid, wi, ttype_str, wt), (w_adv, _wtight, w_steps)) in enumerate(zip(lwords, shaped_words)):
                 scaled_adv = w_adv * scale_x
                 word_left_x = cur_right - scaled_adv
                 first_g_idx = len(map_glyphs)
@@ -695,10 +828,9 @@ def compile_mushaf_pack(
                 for st in w_steps:
                     g_entry_base = pool.entries[st.glyph_idx]
                     if scale_x < 0.995 and g_entry_base.variant_tag < 2000:
-                        actual_g_idx = pool.intern_scaled(g_entry_base.native_gid, scale_x)
+                        actual_g_idx, eff_sx = pool.intern_entry_scaled(st.glyph_idx, scale_x)
                         if (st.flags & 2) != 0:
                             pool.ensure_cut(actual_g_idx, st.cluster_letter_count)
-                        eff_sx = ((pool.entries[actual_g_idx].variant_tag - 1000) / 1000.0) if pool.entries[actual_g_idx].variant_tag >= 1000 else scale_x
                     else:
                         actual_g_idx = st.glyph_idx
                         eff_sx = 1.0 if g_entry_base.variant_tag >= 1000 else scale_x
@@ -749,7 +881,8 @@ def compile_mushaf_pack(
                         glyph_count=len(w_steps),
                     )
                 )
-                cur_right = word_left_x - gap * scale_x
+                gap_here = pair_gaps[w_pos_in_line] if w_pos_in_line < len(pair_gaps) else nominal_word_gap
+                cur_right = word_left_x - gap_here * scale_x
 
             if line_ink_top == float("inf"):
                 line_ink_top = baseline_y - ascender
@@ -1110,35 +1243,76 @@ def compile_qvp_class_a_sample(page_numbers: list[int], out_dir: Path | None = N
     return meta
 
 
-def compile_kfqpc_v1_mushaf(
+def _cpal_rgb_to_rule(r: int, g: int, b: int, is_marker: bool = False) -> int:
+    hex6 = (r << 16) | (g << 8) | b
+    if is_marker and hex6 == 0xFF0080:
+        return 12  # rosette magenta ring/accent
+    return {
+        0x000000: 0,
+        0x040000: 0,
+        0xA5A5A5: 10,
+        0xA3A5A5: 10,
+        0x9FA5A5: 10,
+        0xB50000: 5,
+        0xF40000: 5,
+        0xFF7B00: 3,
+        0xCE9E00: 6,
+        0x09B000: 1,
+        0x3F48E6: 2,
+        0x2FADFF: 2,
+        0x2CA4AB: 7,
+        0xFF0080: 4,
+        0xD8E9D8: 11,
+    }.get(hex6, 0)
+
+
+def compile_kfqpc_mushaf(
     edition_id: str = "kfqpc_v1",
     page_range: range | list[int] | None = None,
     out_dir: Path | None = None,
 ) -> dict:
-    """Compile Class C KFGQPC V1 (604 per-page TTFs) into deduplicated MIDAD1 MAP1+MAG1."""
-    spec = FONTS_BY_ID["kfqpc_v1"]
-    fonts_dir = spec.resolved_path()
+    """Compile Class C KFGQPC V1 (1405H) or V4 (1441H Color Tajweed) into MIDAD1 MAP1+MAG1 + shared Ayah runs."""
+    import subprocess
+    import tempfile
+    from fontTools.ttLib import TTFont
+
+    is_v4 = edition_id == "kfqpc_v4"
+    spec = FONTS_BY_ID[edition_id]
+    src_path = spec.resolved_path()
     if out_dir is None:
         out_dir = REPO_ROOT / "packs" / "mushaf" / edition_id
     pages_dir = out_dir / "pages"
     pages_dir.mkdir(parents=True, exist_ok=True)
 
     db = sqlite3.connect(ASSETS_DIR / "s0_canonical.db")
+    pua_script = spec.script_code  # kfqpc_v1 or kfqpc_v2
+    layout_code = "kfqpc_v1" if not is_v4 else "qpc"
     text_sha256 = db.execute(
-        "SELECT text_sha256 FROM scripts WHERE script_code='kfqpc_v1'"
+        "SELECT text_sha256 FROM scripts WHERE script_code=?", (pua_script,)
+    ).fetchone()[0]
+    readable_sha256 = db.execute(
+        "SELECT text_sha256 FROM scripts WHERE script_code='uthmani'"
     ).fetchone()[0]
     ayah_facts = {r[0]: (r[1], r[2]) for r in db.execute("SELECT ayah_id, juz_no, hizb_no FROM ayahs")}
 
+    readable_by_coord: dict[tuple[int, int], str] = {}
+    for aid, wi, rtxt in db.execute(
+        "SELECT ayah_id, word_index, text FROM words WHERE script_code='uthmani'"
+    ):
+        readable_by_coord[(aid, wi)] = rtxt
+
     ayah_ordered_words: dict[int, list[tuple[int, str, str]]] = {}
     for aid, wi, tt, txt in db.execute(
-        "SELECT ayah_id, word_index, token_type, text FROM words WHERE script_code='kfqpc_v1' ORDER BY ayah_id, word_index"
+        "SELECT ayah_id, word_index, token_type, text FROM words WHERE script_code=? ORDER BY ayah_id, word_index",
+        (pua_script,),
     ):
         ayah_ordered_words.setdefault(aid, []).append((wi, tt, txt))
 
     all_lines = db.execute(
         "SELECT page_number, line_number, line_type, is_centered, "
         "start_ayah_id, start_word_index, end_ayah_id, end_word_index, surah_no "
-        "FROM mushaf_lines WHERE mushaf_code='kfqpc_v1' ORDER BY page_number, line_number"
+        "FROM mushaf_lines WHERE mushaf_code=? ORDER BY page_number, line_number",
+        (layout_code,),
     ).fetchall()
     pages_map: dict[int, list[tuple]] = {}
     for row in all_lines:
@@ -1149,250 +1323,403 @@ def compile_kfqpc_v1_mushaf(
         page_set = set(page_range)
         selected_pages = [p for p in selected_pages if p in page_set]
 
-    upem = 2048.0
-    ascender = 2541.0
-    descender = -1378.0
-    quant = 10
+    upem = 2500.0 if is_v4 else 2048.0
+    ascender = 2700.0 if is_v4 else 2541.0
+    descender = -1400.0 if is_v4 else -1378.0
+    quant = 2 if is_v4 else 1
     pen = _make_draw_funcs()
-    nominal_word_gap = 0.16 * upem
+    nominal_word_gap = (0.045 * upem) if is_v4 else (0.16 * upem)
 
-    # Sample target width from real KFGQPC v1 pages (pages 3..30)
-    sample_widths: list[float] = []
-    for pno in range(3, 30):
-        ttf_path = fonts_dir / f"qpc_page_{pno}.TTF"
-        if not ttf_path.exists():
-            continue
-        hb_f = hb.Font(hb.Face(hb.Blob.from_file_path(str(ttf_path))))
-        for row in pages_map.get(pno, []):
-            if row[2] != "ayah" or row[3]:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        if is_v4:
+            extract_pages = sorted(set(selected_pages) | set(range(3, 30)))
+            members = " ".join(f"qpc_page_{p:03d}.ttf" for p in extract_pages)
+            subprocess.run(
+                f"zstd -dc {src_path} | tar -xf - -C {tmp_path} {members}",
+                shell=True,
+                check=True,
+            )
+            def page_ttf(pno: int) -> Path:
+                return tmp_path / f"qpc_page_{pno:03d}.ttf"
+        else:
+            def page_ttf(pno: int) -> Path:
+                return src_path / f"qpc_page_{pno}.TTF"
+
+        # Sample target width from real KFGQPC pages 3..30
+        sample_widths: list[float] = []
+        for pno in range(3, 30):
+            ttf_path = page_ttf(pno)
+            if not ttf_path.exists():
                 continue
-            sa, sw, ea, ew = row[4], row[5], row[6], row[7]
-            if sa is None or ea is None:
-                continue
-            lwords = _slice_line_words(ayah_ordered_words, sa, sw or 0, ea, ew)
-            if len(lwords) < 5:
-                continue
-            tot_adv = 0.0
-            for _, _, _, wt in lwords:
-                b = hb.Buffer(); b.add_str(wt); b.guess_segment_properties(); hb.shape(hb_f, b)
-                tot_adv += sum(float(p.x_advance) for p in b.glyph_positions)
-            sample_widths.append(tot_adv + max(0, len(lwords) - 1) * nominal_word_gap)
+            hb_f = hb.Font(hb.Face(hb.Blob.from_file_path(str(ttf_path))))
+            for row in pages_map.get(pno, []):
+                if row[2] != "ayah" or row[3]:
+                    continue
+                sa, sw, ea, ew = row[4], row[5], row[6], row[7]
+                if sa is None or ea is None:
+                    continue
+                lwords = _slice_line_words(ayah_ordered_words, sa, sw or 0, ea, ew)
+                if len(lwords) < 5:
+                    continue
+                tot_adv = 0.0
+                for _, _, _, wt in lwords:
+                    b = hb.Buffer(); b.add_str(wt); b.guess_segment_properties(); hb.shape(hb_f, b)
+                    tot_adv += sum(float(p.x_advance) for p in b.glyph_positions)
+                sample_widths.append(tot_adv + max(0, len(lwords) - 1) * nominal_word_gap)
 
-    sample_widths.sort()
-    target_width_fu = sample_widths[int(len(sample_widths) * 0.96)] if sample_widths else 26000.0
-    margin_x = 0.55 * upem
-    margin_y = 0.75 * upem
-    page_width = target_width_fu + 2 * margin_x
-    line_pitch = (ascender - descender) * 1.15
+        sample_widths.sort()
+        target_width_fu = sample_widths[int(len(sample_widths) * 0.96)] if sample_widths else 26000.0
+        margin_x = 0.55 * upem
+        margin_y = 0.75 * upem
+        page_width = target_width_fu + 2 * margin_x
+        line_pitch = (ascender - descender) * 1.15
 
-    glyph_entries: list[MagGlyphEntry] = []
-    glyph_idx_by_sig: dict[bytes, int] = {}
+        glyph_entries: list[MagGlyphEntry] = []
+        glyph_idx_by_sig: dict[bytes, int] = {}
 
-    def intern_kfqpc_glyph(hb_f: hb.Font, gid: int, scale_x: float, pno: int) -> int:
-        raw_cmds: list[tuple] = []
-        hb_f.draw_glyph(gid, pen, raw_cmds)
-        if abs(scale_x - 1.0) >= 0.005:
-            raw_cmds = _transform_cmds(raw_cmds, scale_x, 0.0, 0.0, 1.0, 0.0, 0.0)
-        sig = _cmd_signature(raw_cmds, quant)
-        existing = glyph_idx_by_sig.get(sig)
-        if existing is None:
-            existing = len(glyph_entries)
-            vtag = 100 if abs(scale_x - 1.0) < 0.005 else (1000 + int(round(scale_x * 1000)))
-            glyph_entries.append(MagGlyphEntry((pno << 16) | gid, vtag, raw_cmds, compute_commands_bbox(raw_cmds)))
-            glyph_idx_by_sig[sig] = existing
-        return existing
+        def intern_kfqpc_glyph(hb_f: hb.Font, gid: int, scale_x: float, pno: int) -> int:
+            raw_cmds: list[tuple] = []
+            hb_f.draw_glyph(gid, pen, raw_cmds)
+            if abs(scale_x - 1.0) >= 0.005:
+                raw_cmds = _transform_cmds(raw_cmds, scale_x, 0.0, 0.0, 1.0, 0.0, 0.0)
+            sig = _cmd_signature(raw_cmds, quant)
+            existing = glyph_idx_by_sig.get(sig)
+            if existing is None:
+                existing = len(glyph_entries)
+                vtag = 100 if abs(scale_x - 1.0) < 0.005 else (1000 + int(round(scale_x * 1000)))
+                glyph_entries.append(MagGlyphEntry((pno << 16) | gid, vtag, raw_cmds, compute_commands_bbox(raw_cmds)))
+                glyph_idx_by_sig[sig] = existing
+            return existing
 
-    for pno in selected_pages:
-        ttf_path = fonts_dir / f"qpc_page_{pno}.TTF"
-        if not ttf_path.exists():
-            raise FileNotFoundError(f"Missing KFGQPC page font: {ttf_path}")
-        hb_f = hb.Font(hb.Face(hb.Blob.from_file_path(str(ttf_path))))
-        ext = hb_f.get_font_extents("rtl")
-        p_asc = float(ext.ascender) if ext.ascender else ascender
-        p_desc = float(ext.descender) if ext.descender else descender
+        mar_unique_words: list[MarUniqueWord] = []
+        mar_unique_key_map: dict[tuple, int] = {}
+        mar_ayah_tokens: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        v4_span_groups_map: dict[tuple[int, int, int], list[tuple[int, int, int]]] = {}
 
-        raw_lines = pages_map[pno]
-        n_lines = len(raw_lines)
-        page_height = max(15, n_lines) * line_pitch + 2 * margin_y
-        y_start = margin_y + max(0.0, (page_height - 2 * margin_y - n_lines * line_pitch) * 0.5)
+        for pno in selected_pages:
+            ttf_path = page_ttf(pno)
+            if not ttf_path.exists():
+                raise FileNotFoundError(f"Missing KFGQPC page font: {ttf_path}")
+            hb_f = hb.Font(hb.Face(hb.Blob.from_file_path(str(ttf_path))))
+            tt_f = TTFont(ttf_path) if is_v4 else None
+            colr_layers = tt_f["COLR"].ColorLayers if (is_v4 and tt_f and "COLR" in tt_f) else {}
+            cpal_pal = tt_f["CPAL"].palettes[0] if (is_v4 and tt_f and "CPAL" in tt_f) else []
+            ext = hb_f.get_font_extents("rtl")
+            p_asc = float(ext.ascender) if ext.ascender else ascender
+            p_desc = float(ext.descender) if ext.descender else descender
 
-        map_lines: list[MapLine] = []
-        map_words: list[MapWord] = []
-        map_glyphs: list[MapGlyphPlacement] = []
+            raw_lines = pages_map[pno]
+            n_lines = len(raw_lines)
+            page_height = max(15, n_lines) * line_pitch + 2 * margin_y
+            y_start = margin_y + max(0.0, (page_height - 2 * margin_y - n_lines * line_pitch) * 0.5)
 
-        for l_idx, row in enumerate(raw_lines):
-            _, line_no, ltype_str, is_cent_int, sa, sw, ea, ew, sno = row
-            ltype = LINE_TYPE_CODE.get(ltype_str, 0)
-            is_centered = bool(is_cent_int)
-            baseline_y = y_start + l_idx * line_pitch + p_asc
+            map_lines: list[MapLine] = []
+            map_words: list[MapWord] = []
+            map_glyphs: list[MapGlyphPlacement] = []
 
-            if ltype != 0 or sa is None or ea is None:
+            for l_idx, row in enumerate(raw_lines):
+                _, line_no, ltype_str, is_cent_int, sa, sw, ea, ew, sno = row
+                ltype = LINE_TYPE_CODE.get(ltype_str, 0)
+                is_centered = bool(is_cent_int) or (is_v4 and pno <= 2)
+                baseline_y = y_start + l_idx * line_pitch + p_asc
+
+                if ltype != 0 or sa is None or ea is None:
+                    map_lines.append(
+                        MapLine(
+                            line_number=line_no,
+                            line_type=ltype,
+                            is_centered=True,
+                            surah_no=sno or 0,
+                            juz_no=0,
+                            hizb_no=0,
+                            ink_top=baseline_y - p_asc,
+                            ink_bottom=baseline_y - p_desc,
+                            content_left=margin_x,
+                            content_right=page_width - margin_x,
+                            first_word_idx=len(map_words),
+                            word_count=0,
+                        )
+                    )
+                    continue
+
+                lwords = _slice_line_words(ayah_ordered_words, sa, sw or 0, ea, ew)
+                if not lwords:
+                    continue
+                juz_no, hizb_no = ayah_facts.get(sa, (0, 0))
+
+                shaped: list[tuple[float, list[tuple[int, float, float, float, int]]]] = []
+                for _, _, ttype_str, wt in lwords:
+                    b = hb.Buffer(); b.add_str(wt); b.guess_segment_properties(); hb.shape(hb_f, b)
+                    steps_word: list[tuple[int, float, float, float, int]] = []
+                    for info, pos in zip(b.glyph_infos, b.glyph_positions):
+                        gid = info.codepoint
+                        xa, xo, yo = float(pos.x_advance), float(pos.x_offset), float(pos.y_offset)
+                        if is_v4 and tt_f is not None:
+                            gname = tt_f.getGlyphName(gid)
+                            layers = colr_layers.get(gname)
+                            if layers:
+                                for li, lay in enumerate(layers):
+                                    lgid = tt_f.getGlyphID(lay.name)
+                                    if lay.colorID == 0xFFFF or lay.colorID >= len(cpal_pal):
+                                        rid = 0
+                                    else:
+                                        c = cpal_pal[lay.colorID]
+                                        rid = _cpal_rgb_to_rule(c.red, c.green, c.blue, is_marker=(ttype_str == "ayah_marker"))
+                                    lxa = xa if li == len(layers) - 1 else 0.0
+                                    steps_word.append((lgid, lxa, xo, yo, rid))
+                                continue
+                        steps_word.append((gid, xa, xo, yo, 0))
+                    shaped.append((sum(s[1] for s in steps_word), steps_word))
+
+                sum_adv = sum(s[0] for s in shaped)
+                n_gaps = max(0, len(lwords) - 1)
+                natural_w = sum_adv + n_gaps * nominal_word_gap
+                if is_centered or len(lwords) <= 1:
+                    gap = nominal_word_gap
+                    scale_x = min(1.0, target_width_fu / natural_w) if natural_w > target_width_fu else 1.0
+                    right_x = page_width * 0.5 + (natural_w * scale_x) * 0.5
+                else:
+                    if natural_w <= target_width_fu and (natural_w / target_width_fu) >= 0.65:
+                        gap = min(0.55 * upem, (target_width_fu - sum_adv) / n_gaps)
+                        scale_x = 1.0
+                    elif natural_w > target_width_fu:
+                        min_gap = (0.025 * upem) if is_v4 else (0.06 * upem)
+                        if sum_adv + n_gaps * min_gap <= target_width_fu:
+                            gap = (target_width_fu - sum_adv) / n_gaps
+                            scale_x = 1.0
+                        else:
+                            gap = min_gap
+                            scale_x = target_width_fu / (sum_adv + n_gaps * gap)
+                    else:
+                        gap = nominal_word_gap
+                        scale_x = 1.0
+                    right_x = page_width - margin_x
+
+                first_word_idx = len(map_words)
+                cur_right = right_x
+                line_top, line_bot = float("inf"), float("-inf")
+                line_left, line_right = float("inf"), float("-inf")
+
+                for (aid, wi, ttype_str, wt), (w_adv, w_steps) in zip(lwords, shaped):
+                    readable_txt = readable_by_coord.get((aid, wi), wt)
+                    scaled_adv = w_adv * scale_x
+                    word_left_x = cur_right - scaled_adv
+                    first_g_idx = len(map_glyphs)
+                    pen_x = word_left_x
+                    w_x0, w_y0, w_x1, w_y1 = float("inf"), float("inf"), float("-inf"), float("-inf")
+
+                    mar_steps: list[MarGlyphStep] = []
+                    m_x0, m_y0, m_x1, m_y1 = float("inf"), float("inf"), float("-inf"), float("-inf")
+                    m_pen_x = 0.0
+                    word_layer_spans: list[tuple[int, int, int]] = []
+
+                    for layer_k, (gid, xa, xo, yo, rid) in enumerate(w_steps):
+                        g_idx = intern_kfqpc_glyph(hb_f, gid, scale_x, pno)
+                        g_unscaled_idx = g_idx if abs(scale_x - 1.0) < 0.005 else intern_kfqpc_glyph(hb_f, gid, 1.0, pno)
+
+                        gx = pen_x + xo * scale_x
+                        gy = baseline_y - yo
+                        gb = glyph_entries[g_idx].bbox
+                        if gb[2] > gb[0] and gb[3] > gb[1]:
+                            w_x0 = min(w_x0, gx + gb[0])
+                            w_y0 = min(w_y0, gy + gb[1])
+                            w_x1 = max(w_x1, gx + gb[2])
+                            w_y1 = max(w_y1, gy + gb[3])
+
+                        ub = glyph_entries[g_unscaled_idx].bbox
+                        mx = m_pen_x + xo
+                        my = -yo
+                        if ub[2] > ub[0] and ub[3] > ub[1]:
+                            m_x0 = min(m_x0, mx + ub[0])
+                            m_y0 = min(m_y0, my + ub[1])
+                            m_x1 = max(m_x1, mx + ub[2])
+                            m_y1 = max(m_y1, my + ub[3])
+
+                        cs, ce = layer_k, layer_k + 1
+                        if rid != 0:
+                            word_layer_spans.append((cs, ce, rid))
+
+                        map_glyphs.append(
+                            MapGlyphPlacement(
+                                glyph_idx=g_idx,
+                                x=gx,
+                                y=gy,
+                                char_start=cs,
+                                char_end=ce,
+                                flags=0,
+                                cluster_letter_count=1,
+                            )
+                        )
+                        mar_steps.append(
+                            MarGlyphStep(
+                                glyph_idx=g_unscaled_idx,
+                                x_advance=xa,
+                                x_offset=xo,
+                                y_offset=yo,
+                                char_start=cs,
+                                char_end=ce,
+                                flags=0,
+                                cluster_letter_count=1,
+                            )
+                        )
+                        pen_x += xa * scale_x
+                        m_pen_x += xa
+
+                    sno_w, ano_w, wpos_w = aid // 1000, aid % 1000, wi + 1
+                    if word_layer_spans:
+                        v4_span_groups_map[(sno_w, ano_w, wpos_w)] = word_layer_spans
+
+                    m_tight = (
+                        (0.0, -p_asc, w_adv, -p_desc) if m_x0 == float("inf") else (m_x0, m_y0, m_x1, m_y1)
+                    )
+                    m_key = (
+                        ttype_str,
+                        readable_txt,
+                        tuple((ms.glyph_idx, int(round(ms.x_advance)), ms.char_start) for ms in mar_steps),
+                    )
+                    mu_idx = mar_unique_key_map.get(m_key)
+                    if mu_idx is None:
+                        mu_idx = len(mar_unique_words)
+                        mar_unique_words.append(MarUniqueWord(readable_txt, w_adv, m_tight, mar_steps))
+                        mar_unique_key_map[m_key] = mu_idx
+                    tcode = TOKEN_TYPE_CODE.get(ttype_str, 0)
+                    mar_ayah_tokens.setdefault((sno_w, ano_w), []).append((mu_idx, tcode))
+
+                    w_box = (
+                        (word_left_x, baseline_y - p_asc, word_left_x + scaled_adv, baseline_y - p_desc)
+                        if w_x0 == float("inf")
+                        else (w_x0, w_y0, w_x1, w_y1)
+                    )
+                    line_top = min(line_top, w_box[1])
+                    line_bot = max(line_bot, w_box[3])
+                    line_left = min(line_left, w_box[0])
+                    line_right = max(line_right, w_box[2])
+                    map_words.append(
+                        MapWord(
+                            surah_no=sno_w,
+                            ayah_no=ano_w,
+                            word_pos=wpos_w,
+                            token_type=tcode,
+                            text=readable_txt,
+                            x=word_left_x,
+                            y=baseline_y,
+                            advance=scaled_adv,
+                            box=w_box,
+                            first_glyph_idx=first_g_idx,
+                            glyph_count=len(w_steps),
+                        )
+                    )
+                    cur_right = word_left_x - gap * scale_x
+
                 map_lines.append(
                     MapLine(
                         line_number=line_no,
                         line_type=ltype,
-                        is_centered=True,
-                        surah_no=sno or 0,
-                        juz_no=0,
-                        hizb_no=0,
-                        ink_top=baseline_y - p_asc,
-                        ink_bottom=baseline_y - p_desc,
-                        content_left=margin_x,
-                        content_right=page_width - margin_x,
-                        first_word_idx=len(map_words),
-                        word_count=0,
+                        is_centered=is_centered,
+                        surah_no=sno or (lwords[0][0] // 1000),
+                        juz_no=juz_no,
+                        hizb_no=hizb_no,
+                        ink_top=line_top if line_top != float("inf") else baseline_y - p_asc,
+                        ink_bottom=line_bot if line_bot != float("-inf") else baseline_y - p_desc,
+                        content_left=line_left if line_left != float("inf") else margin_x,
+                        content_right=line_right if line_right != float("-inf") else page_width - margin_x,
+                        first_word_idx=first_word_idx,
+                        word_count=len(lwords),
                     )
                 )
-                continue
 
-            lwords = _slice_line_words(ayah_ordered_words, sa, sw or 0, ea, ew)
-            if not lwords:
-                continue
-            juz_no, hizb_no = ayah_facts.get(sa, (0, 0))
-
-            shaped: list[tuple[float, list[tuple[int, float, float, float]]]] = []
-            for _, _, _, wt in lwords:
-                b = hb.Buffer(); b.add_str(wt); b.guess_segment_properties(); hb.shape(hb_f, b)
-                steps = [
-                    (info.codepoint, float(pos.x_advance), float(pos.x_offset), float(pos.y_offset))
-                    for info, pos in zip(b.glyph_infos, b.glyph_positions)
-                ]
-                shaped.append((sum(s[1] for s in steps), steps))
-
-            sum_adv = sum(s[0] for s in shaped)
-            n_gaps = max(0, len(lwords) - 1)
-            natural_w = sum_adv + n_gaps * nominal_word_gap
-            if is_centered or len(lwords) <= 1:
-                gap = nominal_word_gap
-                scale_x = min(1.0, target_width_fu / natural_w) if natural_w > target_width_fu else 1.0
-                right_x = page_width * 0.5 + (natural_w * scale_x) * 0.5
-            else:
-                if natural_w <= target_width_fu and (natural_w / target_width_fu) >= 0.65:
-                    gap = min(0.55 * upem, (target_width_fu - sum_adv) / n_gaps)
-                    scale_x = 1.0
-                elif natural_w > target_width_fu:
-                    min_gap = 0.06 * upem
-                    if sum_adv + n_gaps * min_gap <= target_width_fu:
-                        gap = (target_width_fu - sum_adv) / n_gaps
-                        scale_x = 1.0
-                    else:
-                        gap = min_gap
-                        scale_x = target_width_fu / (sum_adv + n_gaps * gap)
-                else:
-                    gap = nominal_word_gap
-                    scale_x = 1.0
-                right_x = page_width - margin_x
-
-            first_word_idx = len(map_words)
-            cur_right = right_x
-            line_top, line_bot = float("inf"), float("-inf")
-            line_left, line_right = float("inf"), float("-inf")
-
-            for (aid, wi, ttype_str, wt), (w_adv, w_steps) in zip(lwords, shaped):
-                scaled_adv = w_adv * scale_x
-                word_left_x = cur_right - scaled_adv
-                first_g_idx = len(map_glyphs)
-                pen_x = word_left_x
-                w_x0, w_y0, w_x1, w_y1 = float("inf"), float("inf"), float("-inf"), float("-inf")
-                for gid, xa, xo, yo in w_steps:
-                    g_idx = intern_kfqpc_glyph(hb_f, gid, scale_x, pno)
-                    gx = pen_x + xo * scale_x
-                    gy = baseline_y - yo
-                    gb = glyph_entries[g_idx].bbox
-                    if gb[2] > gb[0] and gb[3] > gb[1]:
-                        w_x0 = min(w_x0, gx + gb[0])
-                        w_y0 = min(w_y0, gy + gb[1])
-                        w_x1 = max(w_x1, gx + gb[2])
-                        w_y1 = max(w_y1, gy + gb[3])
-                    map_glyphs.append(
-                        MapGlyphPlacement(
-                            glyph_idx=g_idx,
-                            x=gx,
-                            y=gy,
-                            char_start=0,
-                            char_end=len(wt),
-                            flags=0,
-                            cluster_letter_count=1,
-                        )
-                    )
-                    pen_x += xa * scale_x
-                w_box = (
-                    (word_left_x, baseline_y - p_asc, word_left_x + scaled_adv, baseline_y - p_desc)
-                    if w_x0 == float("inf")
-                    else (w_x0, w_y0, w_x1, w_y1)
-                )
-                line_top = min(line_top, w_box[1])
-                line_bot = max(line_bot, w_box[3])
-                line_left = min(line_left, w_box[0])
-                line_right = max(line_right, w_box[2])
-                map_words.append(
-                    MapWord(
-                        surah_no=aid // 1000,
-                        ayah_no=aid % 1000,
-                        word_pos=wi + 1,
-                        token_type=TOKEN_TYPE_CODE.get(ttype_str, 0),
-                        text=wt,
-                        x=word_left_x,
-                        y=baseline_y,
-                        advance=scaled_adv,
-                        box=w_box,
-                        first_glyph_idx=first_g_idx,
-                        glyph_count=len(w_steps),
-                    )
-                )
-                cur_right = word_left_x - gap * scale_x
-
-            map_lines.append(
-                MapLine(
-                    line_number=line_no,
-                    line_type=ltype,
-                    is_centered=is_centered,
-                    surah_no=sno or (lwords[0][0] // 1000),
-                    juz_no=juz_no,
-                    hizb_no=hizb_no,
-                    ink_top=line_top if line_top != float("inf") else baseline_y - p_asc,
-                    ink_bottom=line_bot if line_bot != float("-inf") else baseline_y - p_desc,
-                    content_left=line_left if line_left != float("inf") else margin_x,
-                    content_right=line_right if line_right != float("-inf") else page_width - margin_x,
-                    first_word_idx=first_word_idx,
-                    word_count=len(lwords),
-                )
+            (pages_dir / f"p{pno:03d}.mpage").write_bytes(
+                encode_map1(quant, pno, page_width, page_height, map_lines, map_words, map_glyphs)
             )
 
-        (pages_dir / f"p{pno:03d}.mpage").write_bytes(
-            encode_map1(quant, pno, page_width, page_height, map_lines, map_words, map_glyphs)
-        )
+        mag_bytes = encode_mag1(quant, upem, ascender, descender, glyph_entries, [])
+        (out_dir / "glyphs.midad").write_bytes(mag_bytes)
 
-    mag_bytes = encode_mag1(quant, upem, ascender, descender, glyph_entries, [])
-    (out_dir / "glyphs.midad").write_bytes(mag_bytes)
-    total_pages_bytes = sum(f.stat().st_size for f in pages_dir.glob("*.mpage"))
-    meta = {
-        "format": "MIDAD1",
-        "kind": "mushaf",
-        "editionId": edition_id,
-        "mushafCode": "kfqpc_v1",
-        "fontId": "kfqpc_v1",
-        "displayName": spec.display_name,
-        "tradition": "uthmani",
-        "scriptCode": "kfqpc_v1",
-        "pageCount": len(selected_pages),
-        "unitsPerEm": upem,
-        "ascender": ascender,
-        "descender": descender,
-        "ruledLines": False,
-        "uniqueGlyphCount": len(glyph_entries),
-        "cutLigatureCount": 0,
-        "supportsTajweed": False,
-        "textSha256": text_sha256,
-        "sizes": {
-            "glyphsBytes": len(mag_bytes),
-            "pagesBytes": total_pages_bytes,
-            "spansBytes": 0,
-        },
-    }
-    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+        mas_bytes = b""
+        if is_v4 and v4_span_groups_map:
+            span_groups = [(s, a, wp, sp) for (s, a, wp), sp in sorted(v4_span_groups_map.items())]
+            mas_bytes = encode_mas1(pua_script, text_sha256, span_groups)
+            (out_dir / "spans.midad").write_bytes(mas_bytes)
+
+        total_pages_bytes = sum(f.stat().st_size for f in pages_dir.glob("*.mpage"))
+        meta = {
+            "format": "MIDAD1",
+            "kind": "mushaf",
+            "editionId": edition_id,
+            "mushafCode": layout_code,
+            "fontId": edition_id,
+            "displayName": spec.display_name,
+            "tradition": "uthmani",
+            "scriptCode": pua_script,
+            "pageCount": len(selected_pages),
+            "unitsPerEm": upem,
+            "ascender": ascender,
+            "descender": descender,
+            "ruledLines": False,
+            "uniqueGlyphCount": len(glyph_entries),
+            "cutLigatureCount": 0,
+            "supportsTajweed": bool(is_v4),
+            "textSha256": text_sha256,
+            "sizes": {
+                "glyphsBytes": len(mag_bytes),
+                "pagesBytes": total_pages_bytes,
+                "spansBytes": len(mas_bytes),
+            },
+        }
+        (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+
+        # Emit companion Ayah runs pack sharing mushaf/<edition_id>/glyphs.midad when compiling full 604p!
+        if page_range is None:
+            ayah_out = REPO_ROOT / "packs" / "ayah" / edition_id
+            ayah_out.mkdir(parents=True, exist_ok=True)
+            mar_ayahs = [MarAyahEntry(s, a, toks) for (s, a), toks in sorted(mar_ayah_tokens.items())]
+            mar_bytes = encode_mar1(quant, edition_id, "uthmani", readable_sha256, mar_unique_words, mar_ayahs)
+            (ayah_out / "runs.midad").write_bytes(mar_bytes)
+            ayah_mas_bytes = (
+                encode_mas1("uthmani", readable_sha256, [(s, a, wp, sp) for (s, a, wp), sp in sorted(v4_span_groups_map.items())])
+                if (is_v4 and v4_span_groups_map)
+                else b""
+            )
+            if ayah_mas_bytes:
+                (ayah_out / "spans.midad").write_bytes(ayah_mas_bytes)
+            ayah_meta = {
+                "format": "MIDAD1",
+                "kind": "ayah",
+                "fontId": edition_id,
+                "displayName": spec.display_name,
+                "tradition": "uthmani",
+                "scriptCode": "uthmani",
+                "sharedGlyphsMushaf": edition_id,
+                "unitsPerEm": upem,
+                "ascender": ascender,
+                "descender": descender,
+                "ayahCount": len(mar_ayahs),
+                "uniqueWordCount": len(mar_unique_words),
+                "uniqueGlyphCount": len(glyph_entries),
+                "cutLigatureCount": 0,
+                "supportsTajweed": bool(is_v4),
+                "scaleMultiplier": spec.scale_multiplier,
+                "lineHeightMultiplier": spec.line_height_multiplier,
+                "textSha256": readable_sha256,
+                "sizes": {
+                    "glyphsBytes": 0,
+                    "runsBytes": len(mar_bytes),
+                    "spansBytes": len(ayah_mas_bytes),
+                },
+            }
+            (ayah_out / "meta.json").write_text(json.dumps(ayah_meta, indent=2, ensure_ascii=False))
+
     db.close()
     return meta
+
+
+def compile_kfqpc_v1_mushaf(
+    edition_id: str = "kfqpc_v1",
+    page_range: range | list[int] | None = None,
+    out_dir: Path | None = None,
+) -> dict:
+    return compile_kfqpc_mushaf(edition_id=edition_id, page_range=page_range, out_dir=out_dir)
 
 
 def compile_ornaments_pack(out_dir: Path | None = None) -> dict:
@@ -1524,16 +1851,20 @@ ALL_AYAH_FONTS = (
     "uthmani_hafs",
     "uthmani_hafs_v18",
     "dk_madina_v2",
+    "dk_old_madina",
     "amiri_quran",
     "me_quran",
     "dk_indopak",
     "indopak_nastaleeq",
+    "noto_nastaliq_clean",
+    "kfgqpc_uthman_taha",
     "scheherazade_clean",
     "noto_naskh_clean",
 )
 
 CORE_MUSHAFS = (
     ("dk_madina_v2", "qpc", "dk_madina_v2"),
+    ("dk_old_madina", "qpc", "dk_old_madina"),
     ("uthmani_hafs", "qpc", "uthmani_hafs"),
     ("uthmani_hafs_v18", "qpc", "uthmani_hafs_v18"),
     ("indopak_15_dk", "indopak_15", "dk_indopak"),
@@ -1592,16 +1923,23 @@ def main() -> None:
                 f"  Mushaf [{eid:22s}]: pages={mm['pageCount']:3d} glyphs={mm['uniqueGlyphCount']:5d} "
                 f"mag={mm['sizes']['glyphsBytes']//1024}KB"
             )
-        km = compile_kfqpc_v1_mushaf("kfqpc_v1", page_range=pages)
+        km = compile_kfqpc_mushaf("kfqpc_v1", page_range=pages)
         print(
             f"  Mushaf [{'kfqpc_v1':22s}]: pages={km['pageCount']:3d} glyphs={km['uniqueGlyphCount']:5d} "
             f"mag={km['sizes']['glyphsBytes']//1024}KB"
         )
+        km4 = compile_kfqpc_mushaf("kfqpc_v4", page_range=pages)
+        print(
+            f"  Mushaf [{'kfqpc_v4':22s}]: pages={km4['pageCount']:3d} glyphs={km4['uniqueGlyphCount']:5d} "
+            f"mag={km4['sizes']['glyphsBytes']//1024}KB spans={km4['sizes']['spansBytes']//1024}KB"
+        )
         cm = compile_qvp_class_a_sample([1, 2, 42])
         print(f"  Class A [madani_1441]: pages={cm['pageCount']} glyphs={cm['uniqueGlyphCount']}")
     elif args.mode == "kfqpc_sample":
-        km = compile_kfqpc_v1_mushaf("kfqpc_v1", page_range=[1, 2, 3, 42, 604])
+        km = compile_kfqpc_mushaf("kfqpc_v1", page_range=[1, 2, 3, 42, 604])
+        km4 = compile_kfqpc_mushaf("kfqpc_v4", page_range=[1, 2, 3, 42, 604])
         print(f"  Mushaf [kfqpc_v1]: pages={km['pageCount']} glyphs={km['uniqueGlyphCount']}")
+        print(f"  Mushaf [kfqpc_v4]: pages={km4['pageCount']} glyphs={km4['uniqueGlyphCount']}")
 
     write_pack_catalog()
 

@@ -28,6 +28,12 @@ const CASES: ShotCase[] = [
   { name: "14_mushaf_madani_1441_p42", query: "mode=mushaf&edition=madani_1441&page=42&layout=FITTED&theme=paper&tajweed=1&width=640" },
   { name: "15_ayah_indopak_nastaleeq_kursi", query: "mode=ayah&font=indopak_nastaleeq&surah=2&startAyah=255&endAyah=255&theme=paper&tajweed=1&ruled=1&width=620&scale=1.15" },
   { name: "16_mushaf_indopak_nastaleeq_p604", query: "mode=mushaf&edition=indopak_15_nastaleeq&page=604&layout=FITTED&theme=paper&tajweed=1&ruled=1&width=620" },
+  { name: "17_mushaf_indopak_nastaleeq_p3", query: "mode=mushaf&edition=indopak_15_nastaleeq&page=3&layout=FITTED&theme=paper&tajweed=1&ruled=1&width=620" },
+  { name: "18_mushaf_kfqpc_v4_p1_tajweed", query: "mode=mushaf&edition=kfqpc_v4&page=1&layout=FITTED&theme=paper&tajweed=1&width=620" },
+  { name: "19_mushaf_kfqpc_v4_p3_tajweed", query: "mode=mushaf&edition=kfqpc_v4&page=3&layout=FITTED&theme=paper&tajweed=1&width=620" },
+  { name: "20_ayah_dk_old_madina_fatihah", query: "mode=ayah&font=dk_old_madina&surah=1&startAyah=1&endAyah=7&theme=paper&tajweed=1&width=600&scale=1.2" },
+  { name: "21_ayah_noto_nastaliq_fatihah", query: "mode=ayah&font=noto_nastaliq_clean&surah=1&startAyah=1&endAyah=7&theme=paper&ruled=1&width=600&scale=1.2" },
+  { name: "22_ayah_kfgqpc_uthman_taha_sajdah", query: "mode=ayah&font=kfgqpc_uthman_taha&surah=96&startAyah=19&endAyah=19&theme=paper&width=600&scale=1.2" },
 ];
 
 class CdpClient {

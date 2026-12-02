@@ -6,19 +6,29 @@ from midad_compile.verify_gates import (
     verify_gate_g3,
     verify_gate_g4,
     verify_gate_g5,
+    verify_gate_g6,
 )
 
 
 def test_gate_g1_canonical_text_sha_and_words():
     res = verify_gate_g1()
-    assert len(res) == 9
+    assert len(res) == 14
     for fid, info in res.items():
         assert info["ayahs"] == 6236, fid
 
 
 def test_gate_g2_mushaf_layout_and_ornaments():
     res = verify_gate_g2()
-    for required in ("dk_madina_v2", "uthmani_hafs", "indopak_15_dk", "indopak_15_nastaleeq", "kfqpc_v1", "madani_1441"):
+    for required in (
+        "dk_madina_v2",
+        "dk_old_madina",
+        "uthmani_hafs",
+        "indopak_15_dk",
+        "indopak_15_nastaleeq",
+        "kfqpc_v1",
+        "kfqpc_v4",
+        "madani_1441",
+    ):
         assert required in res
         assert res[required]["pages"] >= 3
 
@@ -41,6 +51,12 @@ def test_gate_g4_cut_ligature_union_and_order():
 
 def test_gate_g5_tajweed_bounds_and_oracle():
     res = verify_gate_g5()
-    assert len(res) == 7
+    assert len(res) == 8
     for fid, info in res.items():
         assert info["totalSpans"] > 60000, fid
+
+
+def test_gate_g6_zero_ink_overlap_and_kfqpc_v4_layers():
+    res = verify_gate_g6()
+    assert res["indopak_15_nastaleeq"]["minInkGapFu"] >= -2.0
+    assert res["kfqpc_v4_spans"]["totalColorSpans"] > 100000

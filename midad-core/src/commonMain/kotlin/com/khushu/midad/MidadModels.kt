@@ -250,6 +250,9 @@ object MidadTajweedPalette {
         RuleInfo(10, "silent", "Silent / Hamzatul Wasl", "#9CA3AF", "#6B7280", "Silent letter or connecting Hamza elided in continuous reading."),
     ).associateBy { it.id }
 
-    fun colorFor(ruleId: Int, isDark: Boolean): String? =
-        RULES[ruleId]?.let { if (isDark) it.darkHex else it.lightHex }
+    fun colorFor(ruleId: Int, isDark: Boolean): String? = when (ruleId) {
+        11 -> if (isDark) "#1E352D" else "#D8E9D8"
+        12 -> if (isDark) "#F472B6" else "#FF0080"
+        else -> RULES[ruleId]?.let { if (isDark) it.darkHex else it.lightHex }
+    }
 }

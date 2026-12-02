@@ -3,7 +3,7 @@ import { MidadJsBridge } from "/midad-js/midad-midad-core.mjs";
 const bridge = MidadJsBridge.getInstance();
 
 interface CatalogMeta {
-  ayah: Array<{ fontId: string; displayName: string; tradition: string; scriptCode: string; supportsTajweed: boolean }>;
+  ayah: Array<{ fontId: string; displayName: string; tradition: string; scriptCode: string; supportsTajweed: boolean; sharedGlyphsMushaf?: string }>;
   mushaf: Array<{
     editionId: string;
     mushafCode: string;
@@ -252,10 +252,13 @@ async function renderCurrent() {
       mutArr
     );
   } else if (state.surface === "ayah") {
-    primaryKey = `ayah:${state.fontId}`;
-    primaryTable = await getMag(primaryKey, `/packs/ayah/${state.fontId}/glyphs.midad`);
-    const runsHandle = await getMar(state.fontId);
     const meta = catalog.ayah.find((a) => a.fontId === state.fontId);
+    primaryKey = `ayah:${state.fontId}`;
+    const magUrl = meta?.sharedGlyphsMushaf
+      ? `/packs/mushaf/${meta.sharedGlyphsMushaf}/glyphs.midad`
+      : `/packs/ayah/${state.fontId}/glyphs.midad`;
+    primaryTable = await getMag(primaryKey, magUrl);
+    const runsHandle = await getMar(state.fontId);
     const tajHandle = meta?.supportsTajweed ? await getMas(`/packs/ayah/${state.fontId}/spans.midad`) : null;
     tDecodeEnd = performance.now();
 

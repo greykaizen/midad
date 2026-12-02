@@ -172,6 +172,33 @@ def verify_gate_g1() -> dict:
             assert reconstructed == canonical, f"G1 word mismatch in {fid} at {s}:{a}"
             word_total += len(reconstructed)
         results[fid] = {"script": sc, "ayahs": len(mar["ayahs"]), "words": word_total}
+
+    for cid in ("kfqpc_v1", "kfqpc_v4"):
+        pdir = PACKS_DIR / "ayah" / cid
+        if not (pdir / "runs.midad").exists():
+            continue
+        mar = decode_mar1((pdir / "runs.midad").read_bytes())
+        meta = json.loads((pdir / "meta.json").read_text())
+        assert mar["scriptCode"] == "uthmani", f"G1 script mismatch in {cid}"
+        assert mar["textSha256"] == script_sha["uthmani"], f"G1 SHA mismatch in MAR1 for {cid}"
+        assert meta["textSha256"] == script_sha["uthmani"], f"G1 SHA mismatch in meta.json for {cid}"
+        assert len(mar["ayahs"]) == 6236, f"G1 ayah count != 6236 for {cid}"
+        shared_id = meta.get("sharedGlyphsMushaf")
+        assert shared_id == cid
+        mag = decode_mag1((PACKS_DIR / "mushaf" / shared_id / "glyphs.midad").read_bytes())
+        uwords = mar["uniqueWords"]
+        for uw in uwords:
+            assert uw["steps"], f"G1 empty steps in {cid}: {uw['text']!r}"
+            assert all(0 <= st["glyph_idx"] < len(mag.glyphs) for st in uw["steps"])
+        word_total = 0
+        for ar in mar["ayahs"]:
+            s, a = ar["surah"], ar["ayah"]
+            reconstructed = [uwords[uidx]["text"] for uidx, _tt in ar["tokens"]]
+            assert reconstructed == words_by_script_ayah[("uthmani", s, a)], (
+                f"G1 word mismatch in {cid} at {s}:{a}"
+            )
+            word_total += len(reconstructed)
+        results[cid] = {"script": "uthmani", "ayahs": len(mar["ayahs"]), "words": word_total}
     return results
 
 
@@ -232,7 +259,7 @@ def verify_gate_g3(samples_per_font: int = 8) -> dict:
         scale = px_upem / mag.units_per_em
 
         candidates = sorted(
-            [g for g in mag.glyphs if g.variant_tag == 100 and len(g.commands) > 6],
+            [g for g in mag.glyphs if g.variant_tag == 100 and 0 < g.native_gid < 900000 and len(g.commands) > 6],
             key=lambda g: len(g.commands),
             reverse=True,
         )[:samples_per_font]
@@ -385,6 +412,57 @@ def verify_gate_g5() -> dict:
     return results
 
 
+def verify_gate_g6() -> dict:
+    """Gate G6: Verify zero overhanging Waqf/Ruku/glyph ink collisions on Class B & Class C V4 layer spans."""
+    results = {}
+    for eid in (
+        "indopak_15_nastaleeq",
+        "indopak_15_dk",
+        "indopak_16_dk",
+        "dk_old_madina",
+        "dk_madina_v2",
+        "uthmani_hafs",
+        "uthmani_hafs_v18",
+    ):
+        mdir = PACKS_DIR / "mushaf" / eid
+        if not mdir.exists():
+            continue
+        checked_pairs = 0
+        min_gap_fu = float("inf")
+        for pno in (1, 2, 3, 4, 42, 604):
+            pf = mdir / "pages" / f"p{pno:03d}.mpage"
+            if not pf.exists():
+                continue
+            pg = decode_map1(pf.read_bytes())
+            for ln in pg["lines"]:
+                if ln["line_type"] != 0 or ln["word_count"] < 2:
+                    continue
+                fw = ln["first_word_idx"]
+                ws = pg["words"][fw : fw + ln["word_count"]]
+                for i in range(len(ws) - 1):
+                    # Right-hand word ws[i] ink left edge >= left-hand word ws[i+1] ink right edge
+                    gap = ws[i]["bbox"][0] - ws[i + 1]["bbox"][2]
+                    checked_pairs += 1
+                    min_gap_fu = min(min_gap_fu, gap)
+                    assert gap >= -2.0, (
+                        f"G6 ink overlap ({gap:.1f}fu) in {eid}/{pf.name} line {ln['line_number']}: "
+                        f"{ws[i]['text']!r} vs {ws[i+1]['text']!r}"
+                    )
+        results[eid] = {"checkedPairs": checked_pairs, "minInkGapFu": round(min_gap_fu, 1)}
+
+    v4_dir = PACKS_DIR / "mushaf" / "kfqpc_v4"
+    if v4_dir.exists():
+        mas = decode_mas1((v4_dir / "spans.midad").read_bytes())
+        total_v4 = sum(len(sp) for sp in mas["groups"].values())
+        assert total_v4 > 0, "G6 kfqpc_v4 expected non-empty CPAL color spans"
+        for sp_list in mas["groups"].values():
+            for cs, ce, rid in sp_list:
+                assert 0 <= cs < ce
+                assert 1 <= rid <= 12
+        results["kfqpc_v4_spans"] = {"wordGroups": len(mas["groups"]), "totalColorSpans": total_v4}
+    return results
+
+
 def verify_all() -> dict:
     return {
         "G1": verify_gate_g1(),
@@ -392,6 +470,7 @@ def verify_all() -> dict:
         "G3": verify_gate_g3(),
         "G4": verify_gate_g4(),
         "G5": verify_gate_g5(),
+        "G6": verify_gate_g6(),
     }
 
 

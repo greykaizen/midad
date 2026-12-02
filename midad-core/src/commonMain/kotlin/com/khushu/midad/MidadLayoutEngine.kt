@@ -304,21 +304,39 @@ object MidadLayoutEngine {
                 continue
             }
 
-            // Greedy RTL word-boundary wrapping
+            // Greedy RTL word-boundary wrapping with ink-overhang reservation
+            fun mPageRightOv(w: MidadPageWord): Float =
+                if (w.advance > 0f) max(0f, (w.maxX - (w.x + w.advance)) * baseScale) else 0f
+            fun mPageLeftOv(w: MidadPageWord): Float =
+                if (w.advance > 0f) max(0f, (w.x - w.minX) * baseScale) else 0f
+            fun mPageGap(prev: MidadPageWord, cur: MidadPageWord): Float =
+                max(wordGap, mPageLeftOv(prev) + mPageRightOv(cur) + wordGap * 0.45f)
+
             val wrappedLines = ArrayList<List<MidadPageWord>>()
             var row = ArrayList<MidadPageWord>()
-            var rowW = 0f
+            var rowCoreW = 0f
+            var rowFirstRightOv = 0f
             for (w in segWords) {
                 val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
-                val needed = if (row.isEmpty()) advPx else rowW + wordGap + advPx
-                if (row.isNotEmpty() && needed > availW) {
-                    wrappedLines.add(row)
-                    row = ArrayList()
-                    rowW = advPx
+                val rOv = mPageRightOv(w)
+                val lOv = mPageLeftOv(w)
+                if (row.isEmpty()) {
+                    rowFirstRightOv = rOv
+                    rowCoreW = advPx
+                    row.add(w)
                 } else {
-                    rowW = needed
+                    val stepGap = mPageGap(row.last(), w)
+                    if (rowFirstRightOv + rowCoreW + stepGap + advPx + lOv > availW) {
+                        wrappedLines.add(row)
+                        row = ArrayList()
+                        row.add(w)
+                        rowFirstRightOv = rOv
+                        rowCoreW = advPx
+                    } else {
+                        rowCoreW += stepGap + advPx
+                        row.add(w)
+                    }
                 }
-                row.add(w)
             }
             if (row.isNotEmpty()) wrappedLines.add(row)
 
@@ -328,18 +346,24 @@ object MidadLayoutEngine {
                 if (options.ruledLines) {
                     rules.add(DrawRule(leftEdge, curY, rightEdge, curY, options.theme.ruleLineHex, 1f))
                 }
+                val baseReqGaps = if (rWords.size > 1) {
+                    (0 until rWords.lastIndex).sumOf { i -> mPageGap(rWords[i], rWords[i + 1]).toDouble() }.toFloat()
+                } else 0f
                 val sumAdv = rWords.sumOf { max(1f, it.advance.takeIf { a -> a > 0f } ?: (it.maxX - it.minX)).toDouble() }.toFloat() * baseScale
+                val firstRightOv = rWords.firstOrNull()?.let { mPageRightOv(it) } ?: 0f
+                val lastLeftOv = rWords.lastOrNull()?.let { mPageLeftOv(it) } ?: 0f
                 val nGaps = max(0, rWords.size - 1)
                 val isLast = rIdx == wrappedLines.lastIndex
-                val gapPx = if (!isLast && nGaps > 0 && sumAdv + nGaps * wordGap <= availW) {
-                    min(wordGap * 2.4f, (availW - sumAdv) / nGaps)
+                val totalMinW = firstRightOv + sumAdv + baseReqGaps + lastLeftOv
+                val extraPerGap = if (!isLast && nGaps > 0 && totalMinW <= availW) {
+                    min(wordGap * 1.4f, (availW - totalMinW) / nGaps)
                 } else {
-                    wordGap
+                    0f
                 }
 
-                var curRight = rightEdge
+                var curRight = rightEdge - firstRightOv
                 val lineHitStart = hitBoxes.size
-                for (w in rWords) {
+                for ((i, w) in rWords.withIndex()) {
                     val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
                     val leftX = curRight - advPx
                     val dx = leftX - w.x * baseScale
@@ -359,7 +383,8 @@ object MidadLayoutEngine {
                         glyphs = glyphs,
                         hitBoxes = hitBoxes,
                     )
-                    curRight = leftX - gapPx
+                    val gPx = if (i < rWords.lastIndex) mPageGap(w, rWords[i + 1]) + extraPerGap else wordGap
+                    curRight = leftX - gPx
                 }
                 fillTapGaps(hitBoxes, lineHitStart, top, bot, leftEdge, rightEdge)
                 curY += lineHeight
@@ -414,20 +439,38 @@ object MidadLayoutEngine {
         val leftEdge = options.paddingHorizontal
         var curY = options.paddingVertical + glyphTable.ascender * scale
 
+        fun tokLeftOv(u: MidadUniqueWord): Float = max(0f, -u.minX * scale)
+        fun tokRightOv(u: MidadUniqueWord): Float = max(0f, (u.maxX - u.advance) * scale)
+        fun tokGap(prev: FlowToken, cur: FlowToken): Float {
+            val base = if (prev.ayah != cur.ayah) ayahGap else wordGap
+            return max(base, tokLeftOv(prev.uniq) + tokRightOv(cur.uniq) + base * 0.45f)
+        }
+
         val rows = ArrayList<List<FlowToken>>()
         var curRow = ArrayList<FlowToken>()
-        var rowW = 0f
+        var rowCoreW = 0f
+        var rowFirstRightOv = 0f
         for (tok in stream) {
             val advPx = max(4f, tok.uniq.advance * scale)
-            val gap = if (curRow.isEmpty()) 0f else if (curRow.last().ayah != tok.ayah) ayahGap else wordGap
-            if (curRow.isNotEmpty() && rowW + gap + advPx > availW) {
-                rows.add(curRow)
-                curRow = ArrayList()
-                rowW = advPx
+            val rOv = tokRightOv(tok.uniq)
+            val lOv = tokLeftOv(tok.uniq)
+            if (curRow.isEmpty()) {
+                rowFirstRightOv = rOv
+                rowCoreW = advPx
+                curRow.add(tok)
             } else {
-                rowW += gap + advPx
+                val gap = tokGap(curRow.last(), tok)
+                if (rowFirstRightOv + rowCoreW + gap + advPx + lOv > availW) {
+                    rows.add(curRow)
+                    curRow = ArrayList()
+                    curRow.add(tok)
+                    rowFirstRightOv = rOv
+                    rowCoreW = advPx
+                } else {
+                    rowCoreW += gap + advPx
+                    curRow.add(tok)
+                }
             }
-            curRow.add(tok)
         }
         if (curRow.isNotEmpty()) rows.add(curRow)
 
@@ -437,12 +480,11 @@ object MidadLayoutEngine {
             if (options.ruledLines) {
                 rules.add(DrawRule(leftEdge, curY, rightEdge, curY, options.theme.ruleLineHex, 1f))
             }
-            var curRight = rightEdge
+            var curRight = rightEdge - tokRightOv(rTokens[0].uniq)
             val lineHitStart = hitBoxes.size
             for ((idx, tok) in rTokens.withIndex()) {
                 if (idx > 0) {
-                    val prev = rTokens[idx - 1]
-                    curRight -= if (prev.ayah != tok.ayah) ayahGap else wordGap
+                    curRight -= tokGap(rTokens[idx - 1], tok)
                 }
                 val advPx = max(4f, tok.uniq.advance * scale)
                 val wordLeftPx = curRight - advPx
@@ -458,7 +500,7 @@ object MidadLayoutEngine {
 
                 emitWordHighlightsAndMask(wk, ayahKey, tok.type, boxLeft, minY, boxRight, maxY, options, rects)
 
-                val spans = if (options.tajweedEnabled && tajweed != null) tajweed.spansFor(tok.surah, tok.ayah, tok.wordPos) else emptyList()
+                val spans = if (tajweed != null) tajweed.spansFor(tok.surah, tok.ayah, tok.wordPos) else emptyList()
                 var penX = wordLeftPx
                 var firstRule = 0
                 for (st in tok.uniq.steps) {
@@ -597,7 +639,7 @@ object MidadLayoutEngine {
 
         emitWordHighlightsAndMask(wk, ayahKey, w.tokenType, boxL, boxT, boxR, boxB, options, rects)
 
-        val spans = if (options.tajweedEnabled && tajweed != null && w.wordPos > 0) {
+        val spans = if (tajweed != null && w.wordPos > 0) {
             tajweed.spansFor(w.surahNo, w.ayahNo, w.wordPos)
         } else {
             emptyList()
@@ -729,11 +771,7 @@ object MidadLayoutEngine {
                     firstLetterOnly && subStart > 0 -> 0.08f
                     else -> 1f
                 }
-                val hex = if (options.tajweedEnabled && ruleId != 0) {
-                    MidadTajweedPalette.colorFor(ruleId, options.theme.isDark) ?: options.theme.inkHex
-                } else {
-                    options.theme.inkHex
-                }
+                val hex = resolveGlyphHex(ruleId, options)
                 glyphs.add(GlyphDraw(0, glyphIdx, pIdx, cutPieces.size, x, y, scale, hex, alpha, wordKey, ruleId))
             }
             return firstRule
@@ -745,13 +783,18 @@ object MidadLayoutEngine {
             firstLetterOnly && charStart > 0 -> 0.08f
             else -> 1f
         }
-        val hex = if (options.tajweedEnabled && ruleId != 0) {
+        val hex = resolveGlyphHex(ruleId, options)
+        glyphs.add(GlyphDraw(0, glyphIdx, -1, 1, x, y, scale, hex, alpha, wordKey, ruleId))
+        return ruleId
+    }
+
+    private fun resolveGlyphHex(ruleId: Int, options: RenderOptions): String {
+        val usePalette = (ruleId in 1..10 && options.tajweedEnabled) || ruleId >= 11
+        return if (usePalette) {
             MidadTajweedPalette.colorFor(ruleId, options.theme.isDark) ?: options.theme.inkHex
         } else {
             options.theme.inkHex
         }
-        glyphs.add(GlyphDraw(0, glyphIdx, -1, 1, x, y, scale, hex, alpha, wordKey, ruleId))
-        return ruleId
     }
 
     private fun pickRuleId(spans: List<MidadTajweedSpan>, charStart: Int, charEnd: Int): Int {
