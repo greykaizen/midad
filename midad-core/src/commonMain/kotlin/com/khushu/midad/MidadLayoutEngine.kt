@@ -1,0 +1,863 @@
+package com.khushu.midad
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Pure Kotlin vector layout & styling engine for MIDAD1 packs.
+ * Handles Printed, Fitted, Adaptive (word-reflowed Mushaf), and Reading (Ayah flow) modes,
+ * plus Theme, Tajweed (with cut-ligature piece coloring), Hifz masks, RecitationFocus,
+ * Mutashabihat accents, ornamental Surah/Basmallah lines, and gap-aware hit testing.
+ */
+object MidadLayoutEngine {
+
+    data class OrnamentSpec(
+        val table: MidadGlyphTable,
+        val bismillahGlyphIdx: Int? = null,
+        val titleFrameGlyphIdx: Int? = null,
+        val surahPrefixGlyphIdx: Int? = null,
+        val surahGlyphs: Map<Int, Int> = emptyMap(),
+    )
+
+    data class RenderOptions(
+        val layoutMode: MidadLayoutMode = MidadLayoutMode.FITTED,
+        val theme: MidadThemePreset = MidadThemePreset.WARM_PAPER,
+        val viewportWidth: Float = 800f,
+        val viewportHeight: Float = 0f,
+        val paddingHorizontal: Float = 20f,
+        val paddingVertical: Float = 20f,
+        val tajweedEnabled: Boolean = true,
+        val activeWordKey: WordKeyPacked? = null,
+        val activeAyahKey: Int? = null,
+        val revealedWordKeys: Set<Long> = emptySet(),
+        val hifzMaskMode: MidadHifzMaskMode = MidadHifzMaskMode.NONE,
+        val mutashabihatAyahKeys: Set<Int> = emptySet(),
+        val adaptiveScale: Float = 1.0f,
+        val ayahFontScalePx: Float = 36f,
+        val lineHeightMultiplier: Float = 1.85f,
+        val ruledLines: Boolean = false,
+        val ornaments: OrnamentSpec? = null,
+    )
+
+    data class DrawRect(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val colorHex: String,
+        val cornerRadius: Float = 4f,
+        val wordKey: Long = 0L,
+    )
+
+    data class DrawRule(
+        val x1: Float,
+        val y1: Float,
+        val x2: Float,
+        val y2: Float,
+        val colorHex: String,
+        val strokeWidth: Float = 1f,
+    )
+
+    data class GlyphDraw(
+        val sourceKind: Int, // 0 = primary glyph table, 1 = ornaments table
+        val glyphIdx: Int,
+        val cutPieceIdx: Int, // -1 = full glyph, >= 0 = piece inside cutLigatures
+        val clusterLetterCount: Int,
+        val x: Float,
+        val y: Float,
+        val scale: Float,
+        val colorHex: String,
+        val alpha: Float,
+        val wordKey: Long,
+        val tajweedRuleId: Int,
+    )
+
+    data class WordHitBox(
+        val surahNo: Int,
+        val ayahNo: Int,
+        val wordPos: Int,
+        val tokenType: MidadTokenType,
+        val text: String,
+        val minX: Float,
+        val minY: Float,
+        val maxX: Float,
+        val maxY: Float,
+        val tapMinX: Float,
+        val tapMinY: Float,
+        val tapMaxX: Float,
+        val tapMaxY: Float,
+        val primaryRuleId: Int,
+    ) {
+        val wordKeyPacked: Long get() = WordKeyPacked.of(surahNo, ayahNo, wordPos).packed
+    }
+
+    class RenderScene(
+        val width: Float,
+        val height: Float,
+        val backgroundHex: String,
+        val inkHex: String,
+        val rects: List<DrawRect>,
+        val rules: List<DrawRule>,
+        val glyphs: List<GlyphDraw>,
+        val hitBoxes: List<WordHitBox>,
+    )
+
+    fun layoutMushafPage(
+        page: MidadPage,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+    ): RenderScene {
+        return when (options.layoutMode) {
+            MidadLayoutMode.ADAPTIVE -> layoutAdaptiveMushaf(page, glyphTable, tajweed, options)
+            MidadLayoutMode.FITTED -> layoutFixedMushaf(page, glyphTable, tajweed, options, fitted = true)
+            else -> layoutFixedMushaf(page, glyphTable, tajweed, options, fitted = false)
+        }
+    }
+
+    private fun layoutFixedMushaf(
+        page: MidadPage,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+        fitted: Boolean,
+    ): RenderScene {
+        val contentLeft: Float
+        val contentRight: Float
+        val contentTop: Float
+        val contentBottom: Float
+
+        if (fitted && page.words.isNotEmpty()) {
+            var x0 = Float.POSITIVE_INFINITY
+            var y0 = Float.POSITIVE_INFINITY
+            var x1 = Float.NEGATIVE_INFINITY
+            var y1 = Float.NEGATIVE_INFINITY
+            for (ln in page.lines) {
+                if (ln.inkBottom > ln.inkTop) {
+                    x0 = min(x0, ln.contentLeft)
+                    y0 = min(y0, ln.inkTop)
+                    x1 = max(x1, ln.contentRight)
+                    y1 = max(y1, ln.inkBottom)
+                }
+            }
+            if (x0.isInfinite() || x1 <= x0) {
+                contentLeft = 0f; contentTop = 0f; contentRight = page.pageWidth; contentBottom = page.pageHeight
+            } else {
+                val padX = (x1 - x0) * 0.02f
+                val padY = (y1 - y0) * 0.015f
+                contentLeft = max(0f, x0 - padX)
+                contentTop = max(0f, y0 - padY)
+                contentRight = min(page.pageWidth, x1 + padX)
+                contentBottom = min(page.pageHeight, y1 + padY)
+            }
+        } else {
+            contentLeft = 0f
+            contentTop = 0f
+            contentRight = page.pageWidth
+            contentBottom = page.pageHeight
+        }
+
+        val srcW = max(1f, contentRight - contentLeft)
+        val srcH = max(1f, contentBottom - contentTop)
+        val availW = max(64f, options.viewportWidth - 2f * options.paddingHorizontal)
+        val scaleW = availW / srcW
+        val scale = if (!fitted && options.viewportHeight > 2f * options.paddingVertical) {
+            min(scaleW, (options.viewportHeight - 2f * options.paddingVertical) / srcH)
+        } else {
+            scaleW
+        }
+
+        val totalW = max(options.viewportWidth, srcW * scale + 2f * options.paddingHorizontal)
+        val totalH = srcH * scale + 2f * options.paddingVertical
+        val offsetX = (totalW - srcW * scale) * 0.5f - contentLeft * scale
+        val offsetY = options.paddingVertical - contentTop * scale
+
+        val rects = ArrayList<DrawRect>(page.words.size / 2)
+        val rules = ArrayList<DrawRule>(page.lines.size + 4)
+        val glyphs = ArrayList<GlyphDraw>(page.glyphs.size + 8)
+        val hitBoxes = ArrayList<WordHitBox>(page.words.size)
+
+        for (ln in page.lines) {
+            val lTopPx = offsetY + ln.inkTop * scale
+            val lBotPx = offsetY + ln.inkBottom * scale
+            val lLeftPx = offsetX + ln.contentLeft * scale
+            val lRightPx = offsetX + ln.contentRight * scale
+
+            if (options.ruledLines && ln.lineType == MidadLineType.AYAH) {
+                val baseY = if (ln.wordCount > 0) {
+                    offsetY + page.words[ln.firstWordIdx].y * scale
+                } else {
+                    (lTopPx + lBotPx) * 0.55f
+                }
+                rules.add(DrawRule(options.paddingHorizontal, baseY, totalW - options.paddingHorizontal, baseY, options.theme.ruleLineHex, 1f))
+            }
+
+            if (ln.lineType != MidadLineType.AYAH && ln.wordCount == 0) {
+                emitLineOrnament(ln, lLeftPx, lRightPx, lTopPx, lBotPx, options, rects, glyphs)
+                continue
+            }
+
+            emitMushafLineWords(
+                words = page.words.subList(ln.firstWordIdx, ln.firstWordIdx + ln.wordCount),
+                placedGlyphs = page.glyphs,
+                glyphTable = glyphTable,
+                tajweed = tajweed,
+                options = options,
+                transformX = { x -> offsetX + x * scale },
+                transformY = { y -> offsetY + y * scale },
+                scale = scale,
+                lineTopPx = lTopPx,
+                lineBottomPx = lBotPx,
+                rects = rects,
+                glyphs = glyphs,
+                hitBoxes = hitBoxes,
+            )
+        }
+
+        return RenderScene(
+            width = totalW,
+            height = totalH,
+            backgroundHex = options.theme.backgroundHex,
+            inkHex = options.theme.inkHex,
+            rects = rects,
+            rules = rules,
+            glyphs = glyphs,
+            hitBoxes = hitBoxes,
+        )
+    }
+
+    private fun layoutAdaptiveMushaf(
+        page: MidadPage,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+    ): RenderScene {
+        val availW = max(120f, options.viewportWidth - 2f * options.paddingHorizontal)
+        val designW = max(1f, page.pageWidth)
+        val baseScale = (availW / designW) * options.adaptiveScale.coerceIn(0.75f, 2.2f)
+        val wordGap = glyphTable.unitsPerEm * 0.22f * baseScale
+        val lineHeight = (glyphTable.ascender - glyphTable.descender) * 1.38f * baseScale
+
+        // Flatten page tokens cleanly, keeping SURAH_NAME / BASMALLAH headers full-width
+        val segments = ArrayList<Pair<MidadPageLine, List<MidadPageWord>>>()
+        var pendingAyahWords = ArrayList<MidadPageWord>()
+        for (ln in page.lines) {
+            val lw = page.words.subList(ln.firstWordIdx, ln.firstWordIdx + ln.wordCount)
+            if (ln.lineType != MidadLineType.AYAH) {
+                if (pendingAyahWords.isNotEmpty()) {
+                    segments.add(ln.copy(lineType = MidadLineType.AYAH) to pendingAyahWords)
+                    pendingAyahWords = ArrayList()
+                }
+                segments.add(ln to lw)
+            } else {
+                pendingAyahWords.addAll(lw)
+            }
+        }
+        if (pendingAyahWords.isNotEmpty()) {
+            segments.add((page.lines.lastOrNull() ?: MidadPageLine(1, MidadLineType.AYAH, false, 1, 1, 1, 0f, 0f, 0f, page.pageWidth, 0, 0)) to pendingAyahWords)
+        }
+
+        val rects = ArrayList<DrawRect>()
+        val rules = ArrayList<DrawRule>()
+        val glyphs = ArrayList<GlyphDraw>()
+        val hitBoxes = ArrayList<WordHitBox>()
+
+        var curY = options.paddingVertical + glyphTable.ascender * baseScale
+        val rightEdge = options.viewportWidth - options.paddingHorizontal
+        val leftEdge = options.paddingHorizontal
+
+        for ((ln, segWords) in segments) {
+            if (ln.lineType != MidadLineType.AYAH) {
+                val top = curY - glyphTable.ascender * baseScale
+                val bot = top + lineHeight
+                if (segWords.isEmpty()) {
+                    emitLineOrnament(ln, leftEdge, rightEdge, top, bot, options, rects, glyphs)
+                } else {
+                    val segMinX = segWords.minOf { it.minX }
+                    val segMaxX = segWords.maxOf { it.maxX }
+                    val segMidY = 0.5f * (segWords.minOf { it.minY } + segWords.maxOf { it.maxY })
+                    val fitScale = min(baseScale, availW / max(1f, segMaxX - segMinX))
+                    val dx = options.viewportWidth * 0.5f - 0.5f * (segMinX + segMaxX) * fitScale
+                    val dy = (top + bot) * 0.5f - segMidY * fitScale
+                    emitMushafLineWords(
+                        words = segWords,
+                        placedGlyphs = page.glyphs,
+                        glyphTable = glyphTable,
+                        tajweed = tajweed,
+                        options = options,
+                        transformX = { x -> dx + x * fitScale },
+                        transformY = { y -> dy + y * fitScale },
+                        scale = fitScale,
+                        lineTopPx = top,
+                        lineBottomPx = bot,
+                        rects = rects,
+                        glyphs = glyphs,
+                        hitBoxes = hitBoxes,
+                    )
+                }
+                curY += lineHeight * 1.05f
+                continue
+            }
+
+            // Greedy RTL word-boundary wrapping
+            val wrappedLines = ArrayList<List<MidadPageWord>>()
+            var row = ArrayList<MidadPageWord>()
+            var rowW = 0f
+            for (w in segWords) {
+                val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
+                val needed = if (row.isEmpty()) advPx else rowW + wordGap + advPx
+                if (row.isNotEmpty() && needed > availW) {
+                    wrappedLines.add(row)
+                    row = ArrayList()
+                    rowW = advPx
+                } else {
+                    rowW = needed
+                }
+                row.add(w)
+            }
+            if (row.isNotEmpty()) wrappedLines.add(row)
+
+            for ((rIdx, rWords) in wrappedLines.withIndex()) {
+                val top = curY - glyphTable.ascender * baseScale
+                val bot = top + lineHeight
+                if (options.ruledLines) {
+                    rules.add(DrawRule(leftEdge, curY, rightEdge, curY, options.theme.ruleLineHex, 1f))
+                }
+                val sumAdv = rWords.sumOf { max(1f, it.advance.takeIf { a -> a > 0f } ?: (it.maxX - it.minX)).toDouble() }.toFloat() * baseScale
+                val nGaps = max(0, rWords.size - 1)
+                val isLast = rIdx == wrappedLines.lastIndex
+                val gapPx = if (!isLast && nGaps > 0 && sumAdv + nGaps * wordGap <= availW) {
+                    min(wordGap * 2.4f, (availW - sumAdv) / nGaps)
+                } else {
+                    wordGap
+                }
+
+                var curRight = rightEdge
+                val lineHitStart = hitBoxes.size
+                for (w in rWords) {
+                    val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
+                    val leftX = curRight - advPx
+                    val dx = leftX - w.x * baseScale
+                    val dy = curY - w.y * baseScale
+                    emitSingleMushafWord(
+                        w = w,
+                        placedGlyphs = page.glyphs,
+                        glyphTable = glyphTable,
+                        tajweed = tajweed,
+                        options = options,
+                        transformX = { x -> dx + x * baseScale },
+                        transformY = { y -> dy + y * baseScale },
+                        scale = baseScale,
+                        lineTopPx = top,
+                        lineBottomPx = bot,
+                        rects = rects,
+                        glyphs = glyphs,
+                        hitBoxes = hitBoxes,
+                    )
+                    curRight = leftX - gapPx
+                }
+                fillTapGaps(hitBoxes, lineHitStart, top, bot, leftEdge, rightEdge)
+                curY += lineHeight
+            }
+        }
+
+        val totalH = curY - glyphTable.descender * baseScale + options.paddingVertical
+        return RenderScene(
+            width = options.viewportWidth,
+            height = totalH,
+            backgroundHex = options.theme.backgroundHex,
+            inkHex = options.theme.inkHex,
+            rects = rects,
+            rules = rules,
+            glyphs = glyphs,
+            hitBoxes = hitBoxes,
+        )
+    }
+
+    fun layoutAyahRuns(
+        ayahs: List<MidadAyahRun>,
+        wordsPack: MidadWordRunPack,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+    ): RenderScene {
+        val scale = options.ayahFontScalePx / max(1f, glyphTable.unitsPerEm)
+        val availW = max(120f, options.viewportWidth - 2f * options.paddingHorizontal)
+        val wordGap = glyphTable.unitsPerEm * 0.28f * scale
+        val ayahGap = glyphTable.unitsPerEm * 0.45f * scale
+        val lineHeight = max(options.ayahFontScalePx * options.lineHeightMultiplier, (glyphTable.ascender - glyphTable.descender) * scale * 1.25f)
+
+        data class FlowToken(val surah: Int, val ayah: Int, val wordPos: Int, val type: MidadTokenType, val uniq: MidadUniqueWord)
+
+        val stream = ArrayList<FlowToken>()
+        for (ar in ayahs) {
+            ar.tokens.forEachIndexed { idx, tok ->
+                stream.add(FlowToken(ar.surah, ar.ayah, idx + 1, tok.tokenType, wordsPack.uniqueWords[tok.uniqueWordIdx]))
+            }
+        }
+
+        val rects = ArrayList<DrawRect>()
+        val rules = ArrayList<DrawRule>()
+        val glyphs = ArrayList<GlyphDraw>(stream.size * 3)
+        val hitBoxes = ArrayList<WordHitBox>(stream.size)
+
+        val rightEdge = options.viewportWidth - options.paddingHorizontal
+        val leftEdge = options.paddingHorizontal
+        var curY = options.paddingVertical + glyphTable.ascender * scale
+
+        val rows = ArrayList<List<FlowToken>>()
+        var curRow = ArrayList<FlowToken>()
+        var rowW = 0f
+        for (tok in stream) {
+            val advPx = max(4f, tok.uniq.advance * scale)
+            val gap = if (curRow.isEmpty()) 0f else if (curRow.last().ayah != tok.ayah) ayahGap else wordGap
+            if (curRow.isNotEmpty() && rowW + gap + advPx > availW) {
+                rows.add(curRow)
+                curRow = ArrayList()
+                rowW = advPx
+            } else {
+                rowW += gap + advPx
+            }
+            curRow.add(tok)
+        }
+        if (curRow.isNotEmpty()) rows.add(curRow)
+
+        for (rTokens in rows) {
+            val top = curY - glyphTable.ascender * scale
+            val bot = top + lineHeight
+            if (options.ruledLines) {
+                rules.add(DrawRule(leftEdge, curY, rightEdge, curY, options.theme.ruleLineHex, 1f))
+            }
+            var curRight = rightEdge
+            val lineHitStart = hitBoxes.size
+            for ((idx, tok) in rTokens.withIndex()) {
+                if (idx > 0) {
+                    val prev = rTokens[idx - 1]
+                    curRight -= if (prev.ayah != tok.ayah) ayahGap else wordGap
+                }
+                val advPx = max(4f, tok.uniq.advance * scale)
+                val wordLeftPx = curRight - advPx
+                val wk = WordKeyPacked.of(tok.surah, tok.ayah, tok.wordPos).packed
+                val ayahKey = tok.surah * 1000 + tok.ayah
+
+                val minX = wordLeftPx + tok.uniq.minX * scale
+                val minY = curY + tok.uniq.minY * scale
+                val maxX = wordLeftPx + tok.uniq.maxX * scale
+                val maxY = curY + tok.uniq.maxY * scale
+                val boxLeft = min(wordLeftPx, minX)
+                val boxRight = max(curRight, maxX)
+
+                emitWordHighlightsAndMask(wk, ayahKey, tok.type, boxLeft, minY, boxRight, maxY, options, rects)
+
+                val spans = if (options.tajweedEnabled && tajweed != null) tajweed.spansFor(tok.surah, tok.ayah, tok.wordPos) else emptyList()
+                var penX = wordLeftPx
+                var firstRule = 0
+                for (st in tok.uniq.steps) {
+                    val rId = emitStyledStepGlyphs(
+                        glyphIdx = st.glyphIdx,
+                        x = penX + st.xOffset * scale,
+                        y = curY - st.yOffset * scale,
+                        scale = scale,
+                        charStart = st.charStart,
+                        charEnd = st.charEnd,
+                        isLigature = st.isLigature,
+                        clusterLetterCount = st.clusterLetterCount,
+                        text = tok.uniq.text,
+                        wordKey = wk,
+                        tokenType = tok.type,
+                        spans = spans,
+                        glyphTable = glyphTable,
+                        options = options,
+                        glyphs = glyphs,
+                    )
+                    if (firstRule == 0 && rId != 0) firstRule = rId
+                    penX += st.xAdvance * scale
+                }
+
+                hitBoxes.add(
+                    WordHitBox(
+                        surahNo = tok.surah,
+                        ayahNo = tok.ayah,
+                        wordPos = tok.wordPos,
+                        tokenType = tok.type,
+                        text = tok.uniq.text,
+                        minX = boxLeft,
+                        minY = minY,
+                        maxX = boxRight,
+                        maxY = maxY,
+                        tapMinX = boxLeft,
+                        tapMinY = top,
+                        tapMaxX = boxRight,
+                        tapMaxY = bot,
+                        primaryRuleId = firstRule,
+                    )
+                )
+                curRight = wordLeftPx
+            }
+            fillTapGaps(hitBoxes, lineHitStart, top, bot, leftEdge, rightEdge)
+            curY += lineHeight
+        }
+
+        val totalH = curY + options.paddingVertical
+        return RenderScene(
+            width = options.viewportWidth,
+            height = totalH,
+            backgroundHex = options.theme.backgroundHex,
+            inkHex = options.theme.inkHex,
+            rects = rects,
+            rules = rules,
+            glyphs = glyphs,
+            hitBoxes = hitBoxes,
+        )
+    }
+
+    /** Sub-5us gap-aware hit testing across word boxes on a scene. */
+    fun hitTest(scene: RenderScene, x: Float, y: Float): WordHitBox? {
+        var best: WordHitBox? = null
+        var bestDist = Float.POSITIVE_INFINITY
+        for (hb in scene.hitBoxes) {
+            if (x in hb.tapMinX..hb.tapMaxX && y in hb.tapMinY..hb.tapMaxY) {
+                val cx = (hb.minX + hb.maxX) * 0.5f
+                val cy = (hb.minY + hb.maxY) * 0.5f
+                val d = abs(x - cx) + abs(y - cy) * 2f
+                if (d < bestDist) {
+                    bestDist = d
+                    best = hb
+                }
+            }
+        }
+        return best
+    }
+
+    private fun emitMushafLineWords(
+        words: List<MidadPageWord>,
+        placedGlyphs: List<MidadPlacedGlyph>,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+        transformX: (Float) -> Float,
+        transformY: (Float) -> Float,
+        scale: Float,
+        lineTopPx: Float,
+        lineBottomPx: Float,
+        rects: MutableList<DrawRect>,
+        glyphs: MutableList<GlyphDraw>,
+        hitBoxes: MutableList<WordHitBox>,
+    ) {
+        val hitStart = hitBoxes.size
+        var minEdge = Float.POSITIVE_INFINITY
+        var maxEdge = Float.NEGATIVE_INFINITY
+        for (w in words) {
+            emitSingleMushafWord(w, placedGlyphs, glyphTable, tajweed, options, transformX, transformY, scale, lineTopPx, lineBottomPx, rects, glyphs, hitBoxes)
+            val hb = hitBoxes.last()
+            minEdge = min(minEdge, hb.tapMinX)
+            maxEdge = max(maxEdge, hb.tapMaxX)
+        }
+        if (hitBoxes.size > hitStart) {
+            fillTapGaps(hitBoxes, hitStart, lineTopPx, lineBottomPx, minEdge - 4f, maxEdge + 4f)
+        }
+    }
+
+    private fun emitSingleMushafWord(
+        w: MidadPageWord,
+        placedGlyphs: List<MidadPlacedGlyph>,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+        transformX: (Float) -> Float,
+        transformY: (Float) -> Float,
+        scale: Float,
+        lineTopPx: Float,
+        lineBottomPx: Float,
+        rects: MutableList<DrawRect>,
+        glyphs: MutableList<GlyphDraw>,
+        hitBoxes: MutableList<WordHitBox>,
+    ) {
+        val wk = WordKeyPacked.of(w.surahNo, w.ayahNo, w.wordPos).packed
+        val ayahKey = w.surahNo * 1000 + w.ayahNo
+        val boxL = transformX(min(w.minX, w.x))
+        val boxR = transformX(max(w.maxX, w.x + w.advance))
+        val boxT = transformY(w.minY)
+        val boxB = transformY(w.maxY)
+
+        emitWordHighlightsAndMask(wk, ayahKey, w.tokenType, boxL, boxT, boxR, boxB, options, rects)
+
+        val spans = if (options.tajweedEnabled && tajweed != null && w.wordPos > 0) {
+            tajweed.spansFor(w.surahNo, w.ayahNo, w.wordPos)
+        } else {
+            emptyList()
+        }
+
+        var firstRule = 0
+        for (gi in w.firstGlyphIdx until (w.firstGlyphIdx + w.glyphCount)) {
+            val pg = placedGlyphs[gi]
+            val rId = emitStyledStepGlyphs(
+                glyphIdx = pg.glyphIdx,
+                x = transformX(pg.x),
+                y = transformY(pg.y),
+                scale = scale,
+                charStart = pg.charStart,
+                charEnd = pg.charEnd,
+                isLigature = pg.isLigature,
+                clusterLetterCount = pg.clusterLetterCount,
+                text = w.text,
+                wordKey = wk,
+                tokenType = w.tokenType,
+                spans = spans,
+                glyphTable = glyphTable,
+                options = options,
+                glyphs = glyphs,
+            )
+            if (firstRule == 0 && rId != 0) firstRule = rId
+        }
+
+        hitBoxes.add(
+            WordHitBox(
+                surahNo = w.surahNo,
+                ayahNo = w.ayahNo,
+                wordPos = w.wordPos,
+                tokenType = w.tokenType,
+                text = w.text,
+                minX = boxL,
+                minY = boxT,
+                maxX = boxR,
+                maxY = boxB,
+                tapMinX = boxL,
+                tapMinY = lineTopPx,
+                tapMaxX = boxR,
+                tapMaxY = lineBottomPx,
+                primaryRuleId = firstRule,
+            )
+        )
+    }
+
+    private fun emitWordHighlightsAndMask(
+        wordKey: Long,
+        ayahKey: Int,
+        tokenType: MidadTokenType,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        options: RenderOptions,
+        rects: MutableList<DrawRect>,
+    ) {
+        val w = max(4f, maxX - minX)
+        val h = max(8f, maxY - minY)
+        if (options.activeAyahKey == ayahKey && tokenType != MidadTokenType.RUB_EL_HIZB) {
+            rects.add(DrawRect(minX - 2f, minY - 2f, w + 4f, h + 4f, options.theme.highlightBgHex, 4f, wordKey))
+        }
+        if (options.activeWordKey?.packed == wordKey) {
+            rects.add(DrawRect(minX - 3f, minY - 3f, w + 6f, h + 6f, options.theme.highlightBgHex, 6f, wordKey))
+        }
+        if (ayahKey in options.mutashabihatAyahKeys && tokenType == MidadTokenType.WORD) {
+            rects.add(DrawRect(minX, maxY + 2f, w, 2.5f, if (options.theme.isDark) "#60A5FA" else "#2563EB", 1.5f, wordKey))
+        }
+        if (isWordMasked(wordKey, tokenType, options)) {
+            rects.add(DrawRect(minX - 1f, minY, w + 2f, h, options.theme.maskFillHex, 6f, wordKey))
+        }
+    }
+
+    private fun isWordMasked(wordKey: Long, tokenType: MidadTokenType, options: RenderOptions): Boolean {
+        if (wordKey in options.revealedWordKeys) return false
+        if (tokenType == MidadTokenType.AYAH_MARKER || tokenType == MidadTokenType.RUB_EL_HIZB) return false
+        return when (options.hifzMaskMode) {
+            MidadHifzMaskMode.NONE -> false
+            MidadHifzMaskMode.WORDS, MidadHifzMaskMode.AYAHS -> true
+            MidadHifzMaskMode.FIRST_LETTER -> false
+        }
+    }
+
+    private fun emitStyledStepGlyphs(
+        glyphIdx: Int,
+        x: Float,
+        y: Float,
+        scale: Float,
+        charStart: Int,
+        charEnd: Int,
+        isLigature: Boolean,
+        clusterLetterCount: Int,
+        text: String,
+        wordKey: Long,
+        tokenType: MidadTokenType,
+        spans: List<MidadTajweedSpan>,
+        glyphTable: MidadGlyphTable,
+        options: RenderOptions,
+        glyphs: MutableList<GlyphDraw>,
+    ): Int {
+        val maskedAll = isWordMasked(wordKey, tokenType, options)
+        val firstLetterOnly = !maskedAll &&
+            options.hifzMaskMode == MidadHifzMaskMode.FIRST_LETTER &&
+            wordKey !in options.revealedWordKeys &&
+            tokenType == MidadTokenType.WORD
+
+        val cutPieces = if (isLigature && clusterLetterCount > 1) {
+            glyphTable.cutPieces(glyphIdx, clusterLetterCount)
+        } else {
+            null
+        }
+
+        if (cutPieces != null && cutPieces.size >= 2) {
+            val baseIndices = ArrayList<Int>(cutPieces.size)
+            for (ci in charStart until min(charEnd, text.length)) {
+                val ch = text[ci]
+                if (isBaseArabicLetter(ch)) baseIndices.add(ci)
+            }
+            var firstRule = 0
+            for (pIdx in cutPieces.indices) {
+                val subStart = baseIndices.getOrElse(pIdx) { charStart }
+                val subEnd = baseIndices.getOrElse(pIdx + 1) { charEnd }
+                val ruleId = pickRuleId(spans, subStart, max(subStart + 1, subEnd))
+                if (firstRule == 0 && ruleId != 0) firstRule = ruleId
+                val alpha = when {
+                    maskedAll -> 0f
+                    firstLetterOnly && subStart > 0 -> 0.08f
+                    else -> 1f
+                }
+                val hex = if (options.tajweedEnabled && ruleId != 0) {
+                    MidadTajweedPalette.colorFor(ruleId, options.theme.isDark) ?: options.theme.inkHex
+                } else {
+                    options.theme.inkHex
+                }
+                glyphs.add(GlyphDraw(0, glyphIdx, pIdx, cutPieces.size, x, y, scale, hex, alpha, wordKey, ruleId))
+            }
+            return firstRule
+        }
+
+        val ruleId = pickRuleId(spans, charStart, charEnd)
+        val alpha = when {
+            maskedAll -> 0f
+            firstLetterOnly && charStart > 0 -> 0.08f
+            else -> 1f
+        }
+        val hex = if (options.tajweedEnabled && ruleId != 0) {
+            MidadTajweedPalette.colorFor(ruleId, options.theme.isDark) ?: options.theme.inkHex
+        } else {
+            options.theme.inkHex
+        }
+        glyphs.add(GlyphDraw(0, glyphIdx, -1, 1, x, y, scale, hex, alpha, wordKey, ruleId))
+        return ruleId
+    }
+
+    private fun pickRuleId(spans: List<MidadTajweedSpan>, charStart: Int, charEnd: Int): Int {
+        if (spans.isEmpty()) return 0
+        for (sp in spans) {
+            if (sp.charEnd > charStart && sp.charStart < charEnd) {
+                return sp.ruleId
+            }
+        }
+        return 0
+    }
+
+    private fun isBaseArabicLetter(ch: Char): Boolean {
+        val o = ch.code
+        return (o in 0x0621..0x064A) || o == 0x0671 || o == 0x06CC || o == 0x06A9 || o == 0x06BE
+    }
+
+    private fun fillTapGaps(
+        hitBoxes: MutableList<WordHitBox>,
+        startIdx: Int,
+        lineTop: Float,
+        lineBottom: Float,
+        minLeftEdge: Float,
+        maxRightEdge: Float,
+    ) {
+        val count = hitBoxes.size - startIdx
+        if (count <= 0) return
+        // Order RTL indices by descending center X so adjacent gaps bisect accurately
+        val order = (startIdx until hitBoxes.size).sortedByDescending {
+            val hb = hitBoxes[it]
+            (hb.minX + hb.maxX) * 0.5f
+        }
+        for (i in order.indices) {
+            val idx = order[i]
+            val cur = hitBoxes[idx]
+            val rightLimit = if (i == 0) {
+                max(cur.maxX, maxRightEdge)
+            } else {
+                val prev = hitBoxes[order[i - 1]]
+                0.5f * (cur.maxX + prev.minX)
+            }
+            val leftLimit = if (i == order.lastIndex) {
+                min(cur.minX, minLeftEdge)
+            } else {
+                val next = hitBoxes[order[i + 1]]
+                0.5f * (cur.minX + next.maxX)
+            }
+            hitBoxes[idx] = cur.copy(
+                tapMinX = min(cur.minX, leftLimit),
+                tapMaxX = max(cur.maxX, rightLimit),
+                tapMinY = lineTop,
+                tapMaxY = lineBottom,
+            )
+        }
+    }
+
+    private fun emitLineOrnament(
+        ln: MidadPageLine,
+        leftPx: Float,
+        rightPx: Float,
+        topPx: Float,
+        bottomPx: Float,
+        options: RenderOptions,
+        rects: MutableList<DrawRect>,
+        glyphs: MutableList<GlyphDraw>,
+    ) {
+        val orn = options.ornaments ?: return
+        val midX = (leftPx + rightPx) * 0.5f
+        val midY = (topPx + bottomPx) * 0.5f
+        val lineH = max(12f, bottomPx - topPx)
+        val lineW = max(60f, rightPx - leftPx)
+
+        if (ln.lineType == MidadLineType.BASMALLAH && orn.bismillahGlyphIdx != null) {
+            val path = orn.table.glyphs[orn.bismillahGlyphIdx].path
+            val gw = max(1f, path.maxX - path.minX)
+            val gh = max(1f, path.maxY - path.minY)
+            val s = min((lineW * 0.65f) / gw, (lineH * 0.88f) / gh)
+            val gx = midX - ((path.minX + path.maxX) * 0.5f) * s
+            val gy = midY - ((path.minY + path.maxY) * 0.5f) * s
+            glyphs.add(GlyphDraw(1, orn.bismillahGlyphIdx, -1, 1, gx, gy, s, options.theme.inkHex, 1f, 0L, 0))
+            return
+        }
+
+        if (ln.lineType == MidadLineType.SURAH_NAME) {
+            val tint = if (options.theme.isDark) "#D4AF37" else "#9A6B16"
+            if (orn.titleFrameGlyphIdx != null) {
+                val fPath = orn.table.glyphs[orn.titleFrameGlyphIdx].path
+                val fw = max(1f, fPath.maxX - fPath.minX)
+                val fh = max(1f, fPath.maxY - fPath.minY)
+                val fs = min((lineW * 0.94f) / fw, (lineH * 0.96f) / fh)
+                val fx = midX - ((fPath.minX + fPath.maxX) * 0.5f) * fs
+                val fy = midY - ((fPath.minY + fPath.maxY) * 0.5f) * fs
+                glyphs.add(GlyphDraw(1, orn.titleFrameGlyphIdx, -1, 1, fx, fy, fs, tint, 0.92f, 0L, 0))
+            } else {
+                rects.add(DrawRect(leftPx, topPx + lineH * 0.1f, lineW, lineH * 0.8f, options.theme.highlightBgHex, 8f))
+            }
+            val surahIdx = orn.surahGlyphs[ln.surahNo]
+            if (surahIdx != null) {
+                val sPath = orn.table.glyphs[surahIdx].path
+                val sw = max(1f, sPath.maxX - sPath.minX)
+                val sh = max(1f, sPath.maxY - sPath.minY)
+                val ss = min((lineW * 0.42f) / sw, (lineH * 0.62f) / sh)
+                val preIdx = orn.surahPrefixGlyphIdx
+                if (preIdx != null) {
+                    val pPath = orn.table.glyphs[preIdx].path
+                    val pw = max(1f, (pPath.maxX - pPath.minX) * ss)
+                    val gap = pw * 0.15f
+                    val totalBannerW = sw * ss + gap + pw
+                    val sx = midX - totalBannerW * 0.5f - sPath.minX * ss
+                    val px = midX + totalBannerW * 0.5f - pw - pPath.minX * ss
+                    val sy = midY - ((sPath.minY + sPath.maxY) * 0.5f) * ss
+                    val py = midY - ((pPath.minY + pPath.maxY) * 0.5f) * ss
+                    glyphs.add(GlyphDraw(1, surahIdx, -1, 1, sx, sy, ss, options.theme.inkHex, 1f, 0L, 0))
+                    glyphs.add(GlyphDraw(1, preIdx, -1, 1, px, py, ss, options.theme.inkHex, 1f, 0L, 0))
+                } else {
+                    val sx = midX - ((sPath.minX + sPath.maxX) * 0.5f) * ss
+                    val sy = midY - ((sPath.minY + sPath.maxY) * 0.5f) * ss
+                    glyphs.add(GlyphDraw(1, surahIdx, -1, 1, sx, sy, ss, options.theme.inkHex, 1f, 0L, 0))
+                }
+            }
+        }
+    }
+}

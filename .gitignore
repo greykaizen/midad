@@ -1,0 +1,26 @@
+# Gradle / Kotlin / JVM
+.gradle/
+build/
+**/build/
+local.properties
+*.hprof
+
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Bun / JS / Workbench
+node_modules/
+midad-workbench/dist/
+midad-workbench/.cache/
+midad-workbench/screenshots/
+
+# Local downloaded fonts & large compiled packs (dev artifacts; manifests stay tracked)
+assets/fonts_external/
+assets/qvp_external/
+packs/
+out/
+tmp/

@@ -1,0 +1,279 @@
+{
+  "fonts": {
+    "uthmani_hafs": {
+      "font_id": "uthmani_hafs",
+      "display_name": "KFGQPC Uthmanic Hafs (Bundled)",
+      "tradition": "uthmani",
+      "script_code": "uthmani",
+      "source_kind": "local_archive",
+      "source_path_or_url": "fonts/quran_text/uthmanic_hafs.ttf",
+      "filename": "uthmanic_hafs.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.05,
+      "line_height_multiplier": 1.75,
+      "supports_tajweed": true,
+      "license_id": "LicenseRef-KFGQPC",
+      "notes": "QuranApp & Khushu-new baseline Uthmani font",
+      "resolved_path": "/home/kaizen/Work/Khushu/khushu-data-api/archive/inventory/fonts/quran_text/uthmanic_hafs.ttf",
+      "bytes": 297700,
+      "sha256": "aa68bffce289b4c0ebac68e90502eb69e42356abcd1603cb2b8e99c2c723f145"
+    },
+    "uthmani_hafs_v18": {
+      "font_id": "uthmani_hafs_v18",
+      "display_name": "KFGQPC Uthmanic Hafs v18 (QUL/Quran.com)",
+      "tradition": "uthmani",
+      "script_code": "uthmani",
+      "source_kind": "http_file",
+      "source_path_or_url": "https://raw.githubusercontent.com/quran/quran.com-frontend-next/production/public/fonts/quran/hafs/uthmanic_hafs/UthmanicHafs1Ver18.ttf",
+      "filename": "UthmanicHafs1Ver18.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.05,
+      "line_height_multiplier": 1.75,
+      "supports_tajweed": true,
+      "license_id": "LicenseRef-KFGQPC",
+      "notes": "Updated KFGQPC Uthmani Hafs with full U+06DF/U+06E0/waqf glyph support",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/UthmanicHafs1Ver18.ttf",
+      "bytes": 242368,
+      "sha256": "a0636e68e375af9552470d67773936f54d536e6586ce2608311b2fe7f9cbec3a"
+    },
+    "dk_madina_v2": {
+      "font_id": "dk_madina_v2",
+      "display_name": "Digital Khatt V2 (Madani Calligraphic)",
+      "tradition": "uthmani",
+      "script_code": "uthmani",
+      "source_kind": "http_file",
+      "source_path_or_url": "https://raw.githubusercontent.com/DigitalKhatt/madinafont/main/madina.otf",
+      "filename": "madina.otf",
+      "zip_member": null,
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.8,
+      "supports_tajweed": true,
+      "license_id": "OFL-1.1",
+      "notes": "DigitalKhatt parametric Madani Mushaf OpenType font with stretchable kashida",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/madina.otf",
+      "bytes": 13488604,
+      "sha256": "93821debb4e8074bc8479dd59d1117b26f538e6e1f49e6168f0b982900a7a8bf"
+    },
+    "amiri_quran": {
+      "font_id": "amiri_quran",
+      "display_name": "Amiri Quran (Classical Cairo Naskh)",
+      "tradition": "uthmani",
+      "script_code": "uthmani",
+      "source_kind": "http_zip",
+      "source_path_or_url": "https://github.com/aliftype/amiri/releases/download/1.003/Amiri-1.003.zip",
+      "filename": "AmiriQuran.ttf",
+      "zip_member": "Amiri-1.003/AmiriQuran.ttf",
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.95,
+      "supports_tajweed": true,
+      "license_id": "OFL-1.1",
+      "notes": "AlifType Amiri Quran specialized classical Bulaq/Cairo typesetting",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/AmiriQuran.ttf",
+      "bytes": 136920,
+      "sha256": "e2a47644762d16bdfb6d33e0d8db8c6ff30beae84150ef5a705316bbd829455c"
+    },
+    "me_quran": {
+      "font_id": "me_quran",
+      "display_name": "Me Quran (Traditional Rounded Naskh)",
+      "tradition": "uthmani",
+      "script_code": "uthmani",
+      "source_kind": "http_file",
+      "source_path_or_url": "https://raw.githubusercontent.com/quran/quran.com-frontend-next/production/public/fonts/quran/hafs/me_quran/me_quran-2.ttf",
+      "filename": "me_quran-2.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.85,
+      "supports_tajweed": true,
+      "license_id": "Freeware-NonCommercial",
+      "notes": "Classic digital Quran Naskh style",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/me_quran-2.ttf",
+      "bytes": 146532,
+      "sha256": "ad3e10aa8b41d29476b506c75a975021564bb56cba522dd12de6b1da3351f09c"
+    },
+    "indopak_nastaleeq": {
+      "font_id": "indopak_nastaleeq",
+      "display_name": "IndoPak Nastaleeq (Waqf Lazim v4.2.1)",
+      "tradition": "indopak",
+      "script_code": "indopak_qul",
+      "source_kind": "http_file",
+      "source_path_or_url": "https://raw.githubusercontent.com/quran/quran.com-frontend-next/production/public/fonts/quran/hafs/nastaleeq/indopak/indopak-nastaleeq-waqf-lazim-v4.2.1.ttf",
+      "filename": "indopak-nastaleeq-waqf-lazim-v4.2.1.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.12,
+      "line_height_multiplier": 2.15,
+      "supports_tajweed": true,
+      "license_id": "QUL-Community",
+      "notes": "Canonical QUL South Asian Nastaleeq font matching PUA/waqf markers",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/indopak-nastaleeq-waqf-lazim-v4.2.1.ttf",
+      "bytes": 335984,
+      "sha256": "4c8f002e7538ef6351ac676eb0f2c1708ecd17f6f8a5fc4a19dbc8eaf4dddff5"
+    },
+    "dk_indopak": {
+      "font_id": "dk_indopak",
+      "display_name": "Digital Khatt IndoPak (13/15/16-line)",
+      "tradition": "indopak",
+      "script_code": "dk_indopak",
+      "source_kind": "http_file",
+      "source_path_or_url": "https://github.com/DigitalKhatt/indopakfont/releases/download/pre-universal-2026-11-28/DigitalKhattIndoPak.otf",
+      "filename": "DigitalKhattIndoPak.otf",
+      "zip_member": null,
+      "scale_multiplier": 1.08,
+      "line_height_multiplier": 1.95,
+      "supports_tajweed": true,
+      "license_id": "OFL-1.1",
+      "notes": "DigitalKhatt IndoPak font matching quran-core.db script_id=4",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/DigitalKhattIndoPak.otf",
+      "bytes": 491272,
+      "sha256": "c846c9e9c9d84f2fb4b87b43fc6c2c343edece3697b3d48ea14fe093ba528329"
+    },
+    "scheherazade_clean": {
+      "font_id": "scheherazade_clean",
+      "display_name": "Scheherazade New (Clear Naskh)",
+      "tradition": "clean",
+      "script_code": "imlaei_clean",
+      "source_kind": "local_archive",
+      "source_path_or_url": "fonts/sunnah/scheherazadenew_regular.ttf",
+      "filename": "scheherazadenew_regular.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.8,
+      "supports_tajweed": false,
+      "license_id": "OFL-1.1",
+      "notes": "SIL open Naskh for simplified/Imlaei & high-legibility mode",
+      "resolved_path": "/home/kaizen/Work/Khushu/khushu-data-api/archive/inventory/fonts/sunnah/scheherazadenew_regular.ttf",
+      "bytes": 311064,
+      "sha256": "d99f7593027fb803e5b5c53d786809f20dfcdfb2466abb91a63abbcc74d398bb"
+    },
+    "noto_naskh_clean": {
+      "font_id": "noto_naskh_clean",
+      "display_name": "Noto Naskh Arabic (Variable / Clean)",
+      "tradition": "clean",
+      "script_code": "imlaei_clean",
+      "source_kind": "http_file",
+      "source_path_or_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/notonaskharabic/NotoNaskhArabic%5Bwght%5D.ttf",
+      "filename": "NotoNaskhArabic.ttf",
+      "zip_member": null,
+      "scale_multiplier": 0.95,
+      "line_height_multiplier": 1.75,
+      "supports_tajweed": false,
+      "license_id": "OFL-1.1",
+      "notes": "Google Noto Naskh Arabic for simplified no-diacritics mode",
+      "resolved_path": "/home/kaizen/Work/Khushu/midad/assets/fonts_external/NotoNaskhArabic.ttf",
+      "bytes": 307592,
+      "sha256": "67b5a525a661b607971fbd3f96a81b89d3a768e74534fca84f18ac97e6fab72f"
+    },
+    "kfqpc_v1": {
+      "font_id": "kfqpc_v1",
+      "display_name": "King Fahd Complex V1 (1405H Per-Page PUA)",
+      "tradition": "uthmani",
+      "script_code": "kfqpc_v1",
+      "source_kind": "per_page_dir",
+      "source_path_or_url": "fonts/kfqpc_v1",
+      "filename": "qpc_page_1.TTF",
+      "zip_member": null,
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.76,
+      "supports_tajweed": false,
+      "license_id": "LicenseRef-KFGQPC",
+      "notes": "604 page TTFs compiled into deduplicated MIDAD outlines",
+      "resolved_path": "/home/kaizen/Work/Khushu/khushu-data-api/archive/inventory/fonts/kfqpc_v1",
+      "bytes": 80604,
+      "sha256": "85099681c9a6e4aba8ad01885c212ba3af724c002cf5bb65d82afc5da8024623"
+    },
+    "quran_common": {
+      "font_id": "quran_common",
+      "display_name": "Quran Common Decorations (Bismillah / Frames / Juz)",
+      "tradition": "decorative",
+      "script_code": "decorative",
+      "source_kind": "local_archive",
+      "source_path_or_url": "fonts/quran_icons/quran_common.ttf",
+      "filename": "quran_common.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.75,
+      "supports_tajweed": true,
+      "license_id": "QuranApp-GPL-Ref",
+      "notes": "",
+      "resolved_path": "/home/kaizen/Work/Khushu/khushu-data-api/archive/inventory/fonts/quran_icons/quran_common.ttf",
+      "bytes": 125444,
+      "sha256": "63675d54764c3e0acd3875e191dc6f0af1339ddbd53a1df7fcebbaabebc918fa"
+    },
+    "suracon": {
+      "font_id": "suracon",
+      "display_name": "Suracon (114 Surah Header Icons)",
+      "tradition": "decorative",
+      "script_code": "decorative",
+      "source_kind": "local_archive",
+      "source_path_or_url": "fonts/quran_icons/suracon.ttf",
+      "filename": "suracon.ttf",
+      "zip_member": null,
+      "scale_multiplier": 1.0,
+      "line_height_multiplier": 1.75,
+      "supports_tajweed": true,
+      "license_id": "QuranApp-GPL-Ref",
+      "notes": "",
+      "resolved_path": "/home/kaizen/Work/Khushu/khushu-data-api/archive/inventory/fonts/quran_icons/suracon.ttf",
+      "bytes": 151480,
+      "sha256": "cbda233eed3177c473793b513b9b55f219937ab0ffcc494f35c70750c690014c"
+    }
+  },
+  "tajweed": {
+    "uthmani-hafs.json": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/tajweed_external/uthmani-hafs.json",
+      "bytes": 1457842,
+      "sha256": "a37f715634cc1dfec295814b20cb4a6caa9c864b686376afe76011484de237cc"
+    },
+    "hafs-quran-text.json": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/tajweed_external/hafs-quran-text.json",
+      "bytes": 1439119,
+      "sha256": "3ebf9109af9716ca0ab56dd1177f75cb3c744ef1b5ba4684c1889fe9e1cf69ac"
+    }
+  },
+  "qvp": {
+    "042.qvp": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/042.qvp",
+      "bytes": 141490,
+      "sha256": "0d83138ce6e92119da1b3e2ba4f8edc98c2bae91541d0dc7dd9a6d1a204c238e"
+    },
+    "042.qvl": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/042.qvl",
+      "bytes": 14557,
+      "sha256": "96d456be762c9eeafd52f991f0a1967a2150ebd6d80d82a7cb1b03a58b64fb89"
+    },
+    "ornaments.qvo": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/ornaments.qvo",
+      "bytes": 1242834,
+      "sha256": "ce509302fb1d2da595e7fcb4ff3174c589b28d303c83a6a2a5d3ad173d9635c9"
+    },
+    "001.qvp": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/001.qvp",
+      "bytes": 37486,
+      "sha256": "2792ceab5f3cfaa0d86d09a8ca11c80e49b2692de384705b57225c9e3899940a"
+    },
+    "001.qvl": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/001.qvl",
+      "bytes": 3690,
+      "sha256": "718c66b8d883070c5313ccd198fdf3b0c750d591a081f9c70ad9d6e365131f4c"
+    },
+    "002.qvp": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/002.qvp",
+      "bytes": 47720,
+      "sha256": "6da1553c73b27e59c4889078e96e24d5c190ff9821ca28cb897ae7f0a1f9e242"
+    },
+    "002.qvl": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/002.qvl",
+      "bytes": 3988,
+      "sha256": "d4a59af0936e1134467738b602f7313222619d571f247fe7bccf4c5622497a21"
+    },
+    "atlas.qva": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/atlas.qva",
+      "bytes": 10169,
+      "sha256": "da33b7128c9ac27505407eee12df90d7bf784c1040ed0715dac747127a79031f"
+    },
+    "VERSION.json": {
+      "path": "/home/kaizen/Work/Khushu/midad/assets/qvp_external/VERSION.json",
+      "bytes": 174792,
+      "sha256": "3c15632c4fa62f7f8d480fa9f3dacdc213e900727c3f0aa08187d83a3fbc2748"
+    }
+  }
+}

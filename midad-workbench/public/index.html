@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MIDAD (مِداد) — Quran Vector Rendering Workbench</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --panel: #161d26;
+      --border: #25303f;
+      --text: #edf2f7;
+      --muted: #94a3b8;
+      --accent: #34d399;
+      --accent-dim: rgba(52, 211, 153, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      min-height: 100vh;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .brand h1 { margin: 0; font-size: 16px; letter-spacing: 0.04em; color: var(--accent); }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .group { display: flex; flex-direction: column; gap: 6px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    select, input[type="number"], input[type="range"], button {
+      background: #0d1218;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 13px;
+    }
+    button {
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    button:hover { border-color: var(--accent); background: var(--accent-dim); }
+    button.primary { background: var(--accent); color: #052e16; font-weight: 600; border-color: var(--accent); }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .chip {
+      font-size: 11px;
+      padding: 4px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      background: #0d1218;
+      color: var(--muted);
+    }
+    .chip.active { background: var(--accent-dim); color: var(--accent); border-color: var(--accent); }
+    main {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px;
+      gap: 12px;
+    }
+    .hud {
+      width: 100%;
+      max-width: 960px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+    .hud strong { color: var(--text); }
+    .stage {
+      background: #090d12;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    canvas { display: block; cursor: pointer; border-radius: 8px; }
+    .inspector {
+      width: 100%;
+      max-width: 960px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .legend {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 8px;
+      font-size: 11px;
+      margin-top: 4px;
+    }
+    .legend-item { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+    .swatch { width: 9px; height: 9px; border-radius: 2px; flex-shrink: 0; }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <h1>MIDAD مِداد</h1>
+      <span>KMP + Canvas2D</span>
+    </div>
+
+    <div class="group">
+      <label>Render Mode</label>
+      <div class="chips" id="surfaceModeChips">
+        <button class="chip active" data-surface="mushaf">Mushaf Page</button>
+        <button class="chip" data-surface="ayah">Ayah Flow</button>
+        <button class="chip" data-surface="qvp">Raw QVP1</button>
+      </div>
+    </div>
+
+    <div class="group" id="editionGroup">
+      <label>Edition / Font</label>
+      <select id="editionSelect"></select>
+    </div>
+
+    <div class="group" id="pageGroup">
+      <label>Mushaf Page</label>
+      <div class="row">
+        <input id="pageInput" type="number" min="1" max="604" value="1" />
+        <div style="display:flex;gap:4px">
+          <button id="prevPageBtn" style="flex:1">Prev</button>
+          <button id="nextPageBtn" style="flex:1">Next</button>
+        </div>
+      </div>
+      <div class="chips" id="pagePresets">
+        <button class="chip" data-page="1">p.1 Fatihah</button>
+        <button class="chip" data-page="2">p.2 Baqarah</button>
+        <button class="chip" data-page="3">p.3</button>
+        <button class="chip" data-page="42">p.42 Kursi</button>
+        <button class="chip" data-page="604">p.604 Nas</button>
+      </div>
+    </div>
+
+    <div class="group" id="ayahRangeGroup" style="display:none">
+      <label>Surah &amp; Ayah Range</label>
+      <div class="row">
+        <input id="surahInput" type="number" min="1" max="114" value="1" title="Surah" />
+        <div style="display:flex;gap:4px">
+          <input id="startAyahInput" type="number" min="1" max="286" value="1" style="width:50%" title="From Ayah" />
+          <input id="endAyahInput" type="number" min="1" max="286" value="7" style="width:50%" title="To Ayah" />
+        </div>
+      </div>
+      <div class="chips" id="ayahPresets">
+        <button class="chip" data-s="1" data-a1="1" data-a2="7">1:1-7</button>
+        <button class="chip" data-s="2" data-a1="255" data-a2="255">2:255 Kursi</button>
+        <button class="chip" data-s="112" data-a1="1" data-a2="4">112:1-4</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="group">
+        <label>Layout Mode</label>
+        <select id="layoutModeSelect">
+          <option value="FITTED">Fitted</option>
+          <option value="PRINTED">Printed</option>
+          <option value="ADAPTIVE">Adaptive</option>
+        </select>
+      </div>
+      <div class="group">
+        <label>Theme</label>
+        <select id="themeSelect">
+          <option value="paper">Warm Paper</option>
+          <option value="light">Light</option>
+          <option value="sepia">Sepia</option>
+          <option value="dark">Dark</option>
+          <option value="amoled">AMOLED</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="group">
+      <label>Viewport Width (<span id="widthVal">540</span>px)</label>
+      <input id="widthRange" type="range" min="360" max="900" step="20" value="540" />
+    </div>
+
+    <div class="group">
+      <label>Scale / Size (<span id="scaleVal">1.05</span>)</label>
+      <input id="scaleRange" type="range" min="0.75" max="1.95" step="0.05" value="1.05" />
+    </div>
+
+    <div class="toggle-row">
+      <span>Tajweed Colors (Cut Ligatures)</span>
+      <input id="tajweedToggle" type="checkbox" checked />
+    </div>
+    <div class="toggle-row">
+      <span>Ruled Calligraphy Baselines</span>
+      <input id="ruledToggle" type="checkbox" />
+    </div>
+    <div class="toggle-row">
+      <span>Mutashabihat Indicator</span>
+      <input id="mutashabihatToggle" type="checkbox" />
+    </div>
+
+    <div class="group">
+      <label>Hifz Memorization Mask</label>
+      <select id="hifzSelect">
+        <option value="NONE">None</option>
+        <option value="WORDS">Mask Words (Tap to peek)</option>
+        <option value="AYAHS">Mask Ayahs</option>
+        <option value="FIRST_LETTER">First Letter Only</option>
+      </select>
+    </div>
+
+    <div class="group">
+      <label>Recitation Focus Simulator</label>
+      <div class="row">
+        <button id="recitePrevBtn">Prev Word</button>
+        <button id="reciteNextBtn">Next Word</button>
+      </div>
+      <div class="row">
+        <button id="recitePlayBtn">Play Word-by-Word</button>
+        <button id="reciteClearBtn">Clear Focus</button>
+      </div>
+    </div>
+
+    <button class="primary" id="exportSvgBtn">Export Crisp Vector SVG</button>
+
+    <div class="group">
+      <label>Tajweed Rules</label>
+      <div class="legend" id="tajweedLegend"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="hud" id="telemetryHud">
+      <span>Engine: <strong>MIDAD1 KMP JS</strong></span>
+      <span>Decode: <strong id="tDecode">-</strong></span>
+      <span>Layout: <strong id="tLayout">-</strong></span>
+      <span>Paint: <strong id="tPaint">-</strong></span>
+      <span>Paths: <strong id="tPaths">-</strong></span>
+      <span>Words: <strong id="tWords">-</strong></span>
+    </div>
+
+    <div class="stage">
+      <canvas id="midadCanvas" width="540" height="760"></canvas>
+    </div>
+
+    <div class="inspector" id="wordInspector">
+      <span style="color:var(--muted)">Click any Arabic word on the canvas to inspect coordinates, Hifz reveal, and Tajweed rule explanations.</span>
+    </div>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

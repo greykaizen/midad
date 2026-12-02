@@ -1,0 +1,400 @@
+"""Automated correctness & quality verification gates (G1..G5) for compiled MIDAD packs."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import freetype
+import numpy as np
+
+from .codec_reader import decode_mag1, decode_map1, decode_mar1, decode_mas1
+from .compile_pack import ALL_AYAH_FONTS
+from .font_catalog import ASSETS_DIR, FONTS_BY_ID, REPO_ROOT
+
+PACKS_DIR = REPO_ROOT / "packs"
+
+
+def flatten_commands(cmds: list[tuple], scale: float) -> list[np.ndarray]:
+    polys: list[np.ndarray] = []
+    cur: tuple[float, float] | None = None
+    start: tuple[float, float] | None = None
+    seg: list[tuple[float, float]] = []
+
+    for cmd in cmds:
+        op = cmd[0]
+        if op == "M":
+            if len(seg) >= 2:
+                polys.append(np.array(seg, dtype=np.float64))
+            cur = (cmd[1] * scale, cmd[2] * scale)
+            start = cur
+            seg = [cur]
+        elif op == "L":
+            cur = (cmd[1] * scale, cmd[2] * scale)
+            seg.append(cur)
+        elif op == "Q":
+            assert cur is not None
+            p0 = cur
+            p1 = (cmd[1] * scale, cmd[2] * scale)
+            p2 = (cmd[3] * scale, cmd[4] * scale)
+            for t in np.linspace(0.0, 1.0, 17)[1:]:
+                u = 1.0 - t
+                seg.append((
+                    u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+                    u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+                ))
+            cur = p2
+        elif op == "C":
+            assert cur is not None
+            p0 = cur
+            p1 = (cmd[1] * scale, cmd[2] * scale)
+            p2 = (cmd[3] * scale, cmd[4] * scale)
+            p3 = (cmd[5] * scale, cmd[6] * scale)
+            for t in np.linspace(0.0, 1.0, 25)[1:]:
+                u = 1.0 - t
+                seg.append((
+                    u**3 * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t**3 * p3[0],
+                    u**3 * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t**3 * p3[1],
+                ))
+            cur = p3
+        elif op == "Z":
+            if start is not None and len(seg) >= 2:
+                if seg[-1] != start:
+                    seg.append(start)
+                polys.append(np.array(seg, dtype=np.float64))
+            seg = []
+
+    if len(seg) >= 2:
+        if start is not None and seg[-1] != start:
+            seg.append(start)
+        polys.append(np.array(seg, dtype=np.float64))
+    return polys
+
+
+def rasterize_nonzero_winding(
+    cmds_list: list[list[tuple]],
+    scale: float,
+    width: int,
+    height: int,
+    origin_x: float,
+    origin_y_down: float,
+) -> np.ndarray:
+    xs = np.arange(width, dtype=np.float64) + origin_x + 0.5
+    ys = np.arange(height, dtype=np.float64) + origin_y_down + 0.5
+    union_mask = np.zeros((height, width), dtype=bool)
+    for cmds in cmds_list:
+        polys = flatten_commands(cmds, scale)
+        winding = np.zeros((height, width), dtype=np.int32)
+        for poly in polys:
+            x0, y0 = poly[:-1, 0], poly[:-1, 1]
+            x1, y1 = poly[1:, 0], poly[1:, 1]
+            for yi, y in enumerate(ys):
+                up = (y0 <= y) & (y1 > y)
+                dn = (y1 <= y) & (y0 > y)
+                mask = up | dn
+                if not np.any(mask):
+                    continue
+                x_int = x0[mask] + (y - y0[mask]) * (x1[mask] - x0[mask]) / (y1[mask] - y0[mask])
+                signs = np.where(up[mask], 1, -1)
+                for xi, sgn in zip(x_int, signs):
+                    winding[yi, xs > xi] += sgn
+        union_mask |= (winding != 0)
+    return union_mask
+
+
+def _core_pixel_diff_pct(ref_mask: np.ndarray, test_mask: np.ndarray) -> float:
+    h, w = ref_mask.shape
+    pad = np.pad(ref_mask, 1)
+    dil = (
+        pad[:-2, :-2] | pad[:-2, 1:-1] | pad[:-2, 2:]
+        | pad[1:-1, :-2] | pad[1:-1, 1:-1] | pad[1:-1, 2:]
+        | pad[2:, :-2] | pad[2:, 1:-1] | pad[2:, 2:]
+    )
+    ero = (
+        pad[:-2, :-2] & pad[:-2, 1:-1] & pad[:-2, 2:]
+        & pad[1:-1, :-2] & pad[1:-1, 1:-1] & pad[1:-1, 2:]
+        & pad[2:, :-2] & pad[2:, 1:-1] & pad[2:, 2:]
+    )
+    hard_err = int(np.sum((~dil & test_mask) | (ero & ~test_mask)))
+    return 100.0 * hard_err / max(1, h * w)
+
+
+def verify_gate_g1() -> dict:
+    """Gate G1: Exact canonical SHA-256 and 6,236-ayah text equality."""
+    db = sqlite3.connect(ASSETS_DIR / "s0_canonical.db")
+    script_sha = dict(db.execute("SELECT script_code, text_sha256 FROM scripts").fetchall())
+    words_by_script_ayah: dict[tuple[str, int, int], list[str]] = {}
+    for sc, s_no, a_no, txt in db.execute(
+        "SELECT script_code, surah_no, ayah_no, text FROM words ORDER BY script_code, ayah_id, word_index"
+    ):
+        words_by_script_ayah.setdefault((sc, s_no, a_no), []).append(txt)
+    db.close()
+
+    results = {}
+    for fid in ALL_AYAH_FONTS:
+        pdir = PACKS_DIR / "ayah" / fid
+        mar = decode_mar1((pdir / "runs.midad").read_bytes())
+        mas = decode_mas1((pdir / "spans.midad").read_bytes())
+        meta = json.loads((pdir / "meta.json").read_text())
+        sc = mar["scriptCode"]
+        expected_sha = script_sha[sc]
+        assert mar["textSha256"] == expected_sha, f"G1 SHA mismatch in MAR1 for {fid}"
+        assert mas["textSha256"] == expected_sha, f"G1 SHA mismatch in MAS1 for {fid}"
+        assert meta["textSha256"] == expected_sha, f"G1 SHA mismatch in meta.json for {fid}"
+        assert len(mar["ayahs"]) == 6236, f"G1 ayah count != 6236 for {fid}"
+
+        uwords = mar["uniqueWords"]
+        word_total = 0
+        # Verify zero non-control / non-spacer character clusters produce invisible/empty ink
+        import unicodedata
+        mag = decode_mag1((pdir / "glyphs.midad").read_bytes())
+        for uw in uwords:
+            steps = uw["steps"]
+            non_empty_clusters = {
+                (st["char_start"], st["char_end"])
+                for st in steps
+                if len(mag.glyphs[st["glyph_idx"]].commands) > 0
+            }
+            for st in steps:
+                if len(mag.glyphs[st["glyph_idx"]].commands) == 0:
+                    if (st["char_start"], st["char_end"]) in non_empty_clusters:
+                        continue
+                    sl = uw["text"][st["char_start"] : st["char_end"]]
+                    assert all(unicodedata.category(ch) in ("Cf", "Zs") for ch in sl), (
+                        f"G1 empty glyph with non-control text in {fid}: {uw['text']!r} slice={sl!r}"
+                    )
+
+        for ar in mar["ayahs"]:
+            s, a = ar["surah"], ar["ayah"]
+            reconstructed = [uwords[uidx]["text"] for uidx, _tt in ar["tokens"]]
+            canonical = words_by_script_ayah[(sc, s, a)]
+            assert reconstructed == canonical, f"G1 word mismatch in {fid} at {s}:{a}"
+            word_total += len(reconstructed)
+        results[fid] = {"script": sc, "ayahs": len(mar["ayahs"]), "words": word_total}
+    return results
+
+
+def verify_gate_g2() -> dict:
+    """Gate G2: Mushaf layout integrity, valid glyph indices, RTL order, ornaments pack."""
+    orn_dir = PACKS_DIR / "ornaments"
+    orn_mag = decode_mag1((orn_dir / "glyphs.midad").read_bytes())
+    orn_idx = json.loads((orn_dir / "index.json").read_text())
+    assert orn_idx["bismillahGlyphIdx"] is not None
+    assert orn_idx["titleFrameGlyphIdx"] is not None
+    assert len(orn_idx["surahGlyphs"]) == 114, "Expected 114 surah icons in ornaments pack"
+    assert len(orn_idx["juzGlyphs"]) == 30, "Expected 30 juz icons in ornaments pack"
+    assert orn_mag.glyphs[orn_idx["bismillahGlyphIdx"]].commands
+
+    mushaf_results = {}
+    for mdir in sorted((PACKS_DIR / "mushaf").iterdir()):
+        if not mdir.is_dir():
+            continue
+        eid = mdir.name
+        mag = decode_mag1((mdir / "glyphs.midad").read_bytes())
+        meta = json.loads((mdir / "meta.json").read_text())
+        page_files = sorted((mdir / "pages").glob("p*.mpage"))
+        assert len(page_files) == meta["pageCount"], f"G2 pageCount mismatch for {eid}"
+        total_words = 0
+        for pf in page_files:
+            pg = decode_map1(pf.read_bytes())
+            assert pg["pageWidth"] > 0 and pg["pageHeight"] > 0
+            assert pg["lines"], f"Empty lines in {eid}/{pf.name}"
+            for gl in pg["glyphs"]:
+                assert 0 <= gl["glyph_idx"] < len(mag.glyphs), f"Invalid glyphIdx in {eid}/{pf.name}"
+            # Verify line word slices & RTL progression for multi-word ayah lines
+            covered = 0
+            for ln in pg["lines"]:
+                fw, wc = ln["first_word_idx"], ln["word_count"]
+                assert fw == covered, f"Non-contiguous line words in {eid}/{pf.name}"
+                covered += wc
+                if ln["line_type"] == 0 and wc >= 2 and eid != "madani_1441":
+                    ws = pg["words"][fw : fw + wc]
+                    for i in range(len(ws) - 1):
+                        assert ws[i]["x"] >= ws[i + 1]["x"] - 1e-2, (
+                            f"Non-RTL order in {eid}/{pf.name} line {ln['line_number']}"
+                        )
+            assert covered == len(pg["words"]), f"Uncovered words in {eid}/{pf.name}"
+            total_words += len(pg["words"])
+        mushaf_results[eid] = {"pages": len(page_files), "words": total_words, "glyphs": len(mag.glyphs)}
+    return mushaf_results
+
+
+def verify_gate_g3(samples_per_font: int = 8) -> dict:
+    """Gate G3: FreeType vs MIDAD outline raster equivalence (core_err <= 0.05%)."""
+    results = {}
+    px_upem = 256
+    for fid in ALL_AYAH_FONTS:
+        spec = FONTS_BY_ID[fid]
+        mag = decode_mag1((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
+        ft_face = freetype.Face(str(spec.resolved_path()))
+        ft_face.set_pixel_sizes(0, px_upem)
+        scale = px_upem / mag.units_per_em
+
+        candidates = sorted(
+            [g for g in mag.glyphs if g.variant_tag == 100 and len(g.commands) > 6],
+            key=lambda g: len(g.commands),
+            reverse=True,
+        )[:samples_per_font]
+        max_err = 0.0
+        notdefs = [g for g in mag.glyphs if g.native_gid == 0 and len(g.commands) > 0]
+        assert not notdefs, f"G3 .notdef glyph (gid=0) shaped in {fid}: {len(notdefs)}"
+        for g in candidates:
+            ft_face.load_glyph(
+                g.native_gid,
+                freetype.FT_LOAD_RENDER | freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP,
+            )
+            bm = ft_face.glyph.bitmap
+            if bm.width == 0 or bm.rows == 0:
+                continue
+            ft_mask = np.array(bm.buffer, dtype=np.uint8).reshape(bm.rows, bm.width) >= 128
+            m_mask = rasterize_nonzero_winding(
+                [g.commands],
+                scale,
+                bm.width,
+                bm.rows,
+                float(ft_face.glyph.bitmap_left),
+                float(-ft_face.glyph.bitmap_top),
+            )
+            err = _core_pixel_diff_pct(ft_mask, m_mask)
+            max_err = max(max_err, err)
+            assert err <= 0.05, f"G3 raster diff {err:.4f}% > 0.05% for {fid} gid={g.native_gid}"
+        results[fid] = {"checked": len(candidates), "maxCoreErrPct": round(max_err, 5)}
+
+    # Also spot-check Class C kfqpc_v1 page 1 & page 42 glyphs
+    kfq_dir = PACKS_DIR / "mushaf" / "kfqpc_v1"
+    if kfq_dir.exists():
+        kmag = decode_mag1((kfq_dir / "glyphs.midad").read_bytes())
+        max_k_err = 0.0
+        checked_k = 0
+        for g in kmag.glyphs:
+            pno = g.native_gid >> 16
+            gid = g.native_gid & 0xFFFF
+            if pno not in (1, 42) or g.variant_tag != 100 or len(g.commands) < 10:
+                continue
+            ttf_path = FONTS_BY_ID["kfqpc_v1"].resolved_path() / f"qpc_page_{pno}.TTF"
+            ft_face = freetype.Face(str(ttf_path))
+            ft_face.set_pixel_sizes(0, px_upem)
+            ft_face.load_glyph(
+                gid, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_NO_HINTING | freetype.FT_LOAD_NO_BITMAP
+            )
+            bm = ft_face.glyph.bitmap
+            if bm.width == 0 or bm.rows == 0:
+                continue
+            ft_mask = np.array(bm.buffer, dtype=np.uint8).reshape(bm.rows, bm.width) >= 128
+            m_mask = rasterize_nonzero_winding(
+                [g.commands],
+                px_upem / kmag.units_per_em,
+                bm.width,
+                bm.rows,
+                float(ft_face.glyph.bitmap_left),
+                float(-ft_face.glyph.bitmap_top),
+            )
+            err = _core_pixel_diff_pct(ft_mask, m_mask)
+            max_k_err = max(max_k_err, err)
+            assert err <= 0.05, f"G3 kfqpc_v1 raster diff {err:.4f}% > 0.05% p{pno} gid={gid}"
+            checked_k += 1
+            if checked_k >= 6:
+                break
+        results["kfqpc_v1"] = {"checked": checked_k, "maxCoreErrPct": round(max_k_err, 5)}
+
+    return results
+
+
+def verify_gate_g4(samples_per_font: int = 12) -> dict:
+    """Gate G4: Cut-ligature union vs uncut outline raster diff <= 0.05% + tilted RTL slot ordering."""
+    import math
+    results = {}
+    for fid in ("uthmani_hafs", "uthmani_hafs_v18", "indopak_nastaleeq", "scheherazade_clean"):
+        spec = FONTS_BY_ID[fid]
+        tilt = 35.0 if spec.tradition == "indopak" else 0.0
+        nx, ny = math.cos(math.radians(tilt)), -math.sin(math.radians(tilt))
+        mag = decode_mag1((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
+        assert mag.cut_ligatures, f"Expected cut ligatures for {fid}"
+        px_upem = 220
+        scale = px_upem / mag.units_per_em
+        max_err = 0.0
+        min_retention = 1.0
+        for g_idx, pieces in mag.cut_ligatures[:samples_per_font]:
+            assert len(pieces) >= 2
+            projs = [nx * 0.5 * (bb[0] + bb[2]) + ny * 0.5 * (bb[1] + bb[3]) for bb, _cmds in pieces]
+            for i in range(len(projs) - 1):
+                assert projs[i] >= projs[i + 1] - 1e-2, (
+                    f"G4 pieces not RTL-ordered in {fid} g_idx={g_idx} (tilt={tilt}): {projs}"
+                )
+            base_g = mag.glyphs[g_idx]
+            x0, y0, x1, y1 = base_g.bbox
+            w = max(8, int(np.ceil((x1 - x0) * scale)) + 4)
+            h = max(8, int(np.ceil((y1 - y0) * scale)) + 4)
+            ox = x0 * scale - 2.0
+            oy = y0 * scale - 2.0
+            ref = rasterize_nonzero_winding([base_g.commands], scale, w, h, ox, oy)
+            cut_union = rasterize_nonzero_winding([cmds for _bb, cmds in pieces], scale, w, h, ox, oy)
+            err = _core_pixel_diff_pct(ref, cut_union)
+            ref_area = max(1, int(np.sum(ref)))
+            retention = float(np.sum(cut_union & ref)) / ref_area
+            max_err = max(max_err, err)
+            min_retention = min(min_retention, retention)
+            assert err <= 0.05, f"G4 cut-union mismatch {err:.4f}% in {fid} g_idx={g_idx}"
+            assert retention >= 0.985, f"G4 cut-union ink loss retention={retention:.4f} in {fid}"
+        results[fid] = {
+            "totalCuts": len(mag.cut_ligatures),
+            "checked": min(samples_per_font, len(mag.cut_ligatures)),
+            "maxCoreErrPct": round(max_err, 5),
+            "minInkRetention": round(min_retention, 4),
+        }
+    return results
+
+
+def verify_gate_g5() -> dict:
+    """Gate G5: Character-pinned Tajweed span bounds & mprea oracle checks."""
+    results = {}
+    for fid in ALL_AYAH_FONTS:
+        spec = FONTS_BY_ID[fid]
+        if not spec.supports_tajweed:
+            continue
+        pdir = PACKS_DIR / "ayah" / fid
+        mar = decode_mar1((pdir / "runs.midad").read_bytes())
+        mas = decode_mas1((pdir / "spans.midad").read_bytes())
+        groups = mas["groups"]
+        assert len(groups) > 45000, f"G5 too few Tajweed groups in {fid}: {len(groups)}"
+
+        # Build fast ayah->tokens map for bounds check
+        words_text: dict[tuple[int, int, int], str] = {}
+        uwords = mar["uniqueWords"]
+        for ar in mar["ayahs"]:
+            s, a = ar["surah"], ar["ayah"]
+            for wp, (uidx, _tt) in enumerate(ar["tokens"], start=1):
+                words_text[(s, a, wp)] = uwords[uidx]["text"]
+
+        span_count = 0
+        for (s, a, wp), sp_list in groups.items():
+            txt = words_text.get((s, a, wp))
+            assert txt is not None, f"G5 Tajweed key missing in runs: {fid} {s}:{a}:{wp}"
+            n = len(txt)
+            for cs, ce, rid in sp_list:
+                assert 0 <= cs < ce <= n, f"G5 out-of-bounds span ({cs},{ce}) len={n} in {fid} {s}:{a}:{wp}"
+                assert 1 <= rid <= 10, f"G5 invalid rule_id={rid} in {fid}"
+                span_count += 1
+
+        # Spot-check canonical mprea verses: 1:1 (words 2,3,4), 2:255, 112:1..4
+        assert groups.get((1, 1, 3)), f"G5 missing 1:1:3 in {fid}"
+        assert any(rid == 9 for _, _, rid in groups[(1, 1, 3)]), f"G5 missing Laam Shamsiyah on 1:1:3"
+        assert any(rid in (1, 2, 4, 6, 7) for k in groups if k[0] == 112 for _, _, rid in groups[k])
+        results[fid] = {"wordGroups": len(groups), "totalSpans": span_count}
+    return results
+
+
+def verify_all() -> dict:
+    return {
+        "G1": verify_gate_g1(),
+        "G2": verify_gate_g2(),
+        "G3": verify_gate_g3(),
+        "G4": verify_gate_g4(),
+        "G5": verify_gate_g5(),
+    }
+
+
+if __name__ == "__main__":
+    out = verify_all()
+    print(json.dumps(out, indent=2))

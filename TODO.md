@@ -1,0 +1,34 @@
+# MIDAD (مِداد) — Engine & Pipeline TODO Ledger
+
+**Goal:** Peak-quality, font-agnostic Quran rendering engine for Mushaf + Ayah modes — KMP core (`midad-core`) + build-time compiler (`midad-compile`) + interactive Web Visual Workbench (`midad-workbench`), later imported into `khushu-engine` → `khushu-orchestrator` → `Khushu-new`.
+
+## Milestones
+
+- [x] **M0 · Research Audit & `jj` Initialization**
+  - Audited `GROUND.md`, `RESEARCH.md`, `PIPELINE.md`, `SOLUTION.md` vs `Khushu-new`, `khushu-data-api`, `mprea`, `QuranApp`, and web engines.
+  - Initialized colocated `jj` repository in `midad/` (`mmsnstru` baseline).
+- [x] **M1 · Project Scaffolding (`midad-core` KMP + `midad-compile` Python + `midad-workbench` Bun)**
+  - `midad-core` KMP (`jvm` + `js` with TypeScript definitions, matching `khushu-engine` Kotlin 2.4.10 & JDK 21).
+  - `midad-compile` (`uv` Python 3.13 + `uharfbuzz` + `fonttools` + `freetype-py` + `numpy` + `pillow`).
+  - `midad-workbench` (`bun` Canvas2D/Path2D + Chromium visual gate runner).
+- [x] **M2 · S0 Canonical Base & Multi-Source Font/Data Ingestion**
+  - Canonical `(riwayah, counting_system)` base from `khushu-data-api/data/packs/quran-core.db` + `mprea/data/qul/` + `token_type` + SHA-256 `text_digest`.
+  - Tajweed span ingestion (`quran.ws` 147,255 spans + QUL `qpc-hafs-tajweed.json` + `mprea` `md5` spans).
+  - Collective font registry & acquisition (Uthmani Hafs, DigitalKhatt V1/V2, DigitalKhatt IndoPak, IndoPak Nastaleeq Waqf Lazim, Amiri Quran, Scheherazade New, Noto Naskh, PDMS Saleem, KFQPC V1/V2, plus Class A Madani 1441H QVP1/QVL1).
+- [x] **M3 · `midad-compile` Shaper, Deduplicated Geometry & Ligature Splitter**
+  - HarfBuzz RTL shaper + DigitalKhatt kashida/proportional line-justification + multi-digit QUL rosette synthesis + `me_quran` `U+065E → U+064C` tanween restoration.
+  - Deduplicated vector glyph table (`glyphs.midad` — `279 KB–5.1 MB` per 604/610-page Class B Mushaf) + per-page `.mpage` + per-script `runs.midad` + `ornaments/glyphs.midad` + Class C `kfqpc_v1`.
+  - Geometric ligature cutter (Naskh vertical + Nastaleeq 35° diagonal spine split for multi-rule Tajweed glyphs).
+  - `QVP1` ingestion & continuous delta origin fix (`0.00 pt` rosette placement).
+- [x] **M4 · `midad-core` KMP Engine (`jvm` + `js`)**
+  - Binary pack decoders (`MidadPackCodec`, `QvpCodec`).
+  - Layout modes: `Printed`, `Fitted`, `Adaptive` (word-boundary Mushaf line wrap), `Reading` (Ayah flow).
+  - Style layers: `Theme` (`Light` / `Paper` / `Sepia` / `Dark` / `AMOLED`), `Tajweed`, `RecitationFocus`, `HifzMask` (`Words` / `Ayahs` / `FirstLetter`), `Mutashabihat`.
+  - Gap-aware word/letter/mark hit-tester + lossless SVG crop exporter + JS bridge.
+- [x] **M5 · Web Visual Workbench & Gates G1–G5 Verification**
+  - Interactive browser UI comparing Uthmani, IndoPak 15/16, DigitalKhatt, KFQPC V1, Madani 1441H, and Clean/Imlaei side-by-side.
+  - Gates G1–G5 passing (`4×` FreeType core pixel diff `<= 0.05%`, zero `.notdef` / non-control empty glyphs, Tajweed bounds verified, 16 Chromium captures with 0 errors).
+- [ ] **M6 · Family Integration (`khushu-engine` → `khushu-orchestrator` → `Khushu-new`)**
+  - Import `midad-core` JVM artifact into `khushu-engine`.
+  - Add MIDAD pack plans & endpoints in `khushu-orchestrator` + `QuranSettingsDto` updates in `khushu-engine:store`.
+  - Wire `MidadWordCanvas` (`Canvas.drawGlyphs` + cut-ligature `Path`) and `MidadMushafCanvas` in `Khushu-new`, fixing script selection and verifying on RMX2001.
