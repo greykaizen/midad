@@ -500,13 +500,23 @@ def decode_mag_any(
     data: bytes,
     dict_bytes: bytes | None = None,
     shared_atoms: list[DecodedAtom] | None = None,
+    *,
+    eager_reconstruct: bool = True,
 ) -> DecodedMag1:
+    if data[:4] == b"MAG3":
+        from .v3_codec import decode_mag3
+
+        return decode_mag3(data, shared_atoms=shared_atoms, eager_reconstruct=eager_reconstruct)
     if data[:4] == b"MAG2":
         return decode_mag2(data, dict_bytes=dict_bytes, shared_atoms=shared_atoms)
     return decode_mag1(data)
 
 
 def decode_mst1(data: bytes) -> dict:
+    if data[:4] == b"MST2":
+        from .v3_codec import decode_mst2
+
+        return decode_mst2(data)
     r = ByteReader(data)
     if r.magic() != "MST1":
         raise ValueError("Not an MST1 pack")
@@ -613,7 +623,12 @@ def decode_mar_any(
     data: bytes,
     shared_strings: list[str] | None = None,
     dict_bytes: bytes | None = None,
+    mst2_data: dict | None = None,
 ) -> dict:
+    if data[:4] == b"MAR3":
+        from .v3_codec import decode_mar3
+
+        return decode_mar3(data, shared_strings=shared_strings, mst2_data=mst2_data)
     if data[:4] == b"MAR2":
         return decode_mar2(data, shared_strings=shared_strings, dict_bytes=dict_bytes)
     return decode_mar1(data)
@@ -827,6 +842,10 @@ def decode_map_any(
     mar_data: dict | None = None,
     dict_bytes: bytes | None = None,
 ) -> dict:
+    if data[:4] == b"MAP3":
+        from .v3_codec import decode_map3
+
+        return decode_map3(data, mar_data=mar_data)
     if data[:4] == b"MAP2":
         return decode_map2(data, mar_data=mar_data, dict_bytes=dict_bytes)
     return decode_map1(data)

@@ -55,11 +55,22 @@ class MidadLayoutAndSvgTest {
 
         for (edition in listOf("dk_madina_v2", "uthmani_hafs", "indopak_15_nastaleeq", "kfqpc_v1")) {
             val mdir = root.resolve("packs/mushaf/$edition")
-            val pagedGlyphs = mdir.resolve("pages/p001.glyphs.midad")
-            val glyphs = MidadPackCodec.decodeMag1((if (pagedGlyphs.exists()) pagedGlyphs else mdir.resolve("glyphs.midad")).readBytes())
             val runsFile = mdir.resolve("runs.midad")
             val runs = if (runsFile.exists()) MidadPackCodec.decodeMar1(runsFile.readBytes()) else null
-            val page = MidadPackCodec.decodeMap2(mdir.resolve("pages/p001.mpage").readBytes(), runs)
+            val juzFile = mdir.resolve("juz/juz01.mjuz")
+            val glyphs: MidadGlyphTable
+            val page: MidadPage
+            if (juzFile.exists()) {
+                val master = MidadPackCodec.decodeMag1(mdir.resolve("master_atoms.midad").readBytes())
+                val archive = MidadPackCodec.decodeMjuz(juzFile.readBytes())
+                val pair = archive.pages[1]!!
+                page = MidadPackCodec.decodeMap2(pair.first, runs)
+                glyphs = MidadPackCodec.decodeMag3(pair.second, master.atoms)
+            } else {
+                val pagedGlyphs = mdir.resolve("pages/p001.glyphs.midad")
+                glyphs = MidadPackCodec.decodeMag1((if (pagedGlyphs.exists()) pagedGlyphs else mdir.resolve("glyphs.midad")).readBytes())
+                page = MidadPackCodec.decodeMap2(mdir.resolve("pages/p001.mpage").readBytes(), runs)
+            }
             val spansFile = mdir.resolve("spans.midad")
             val tajweed = if (spansFile.exists() && edition != "kfqpc_v1") {
                 MidadPackCodec.decodeMas1(spansFile.readBytes())

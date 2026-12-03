@@ -165,7 +165,7 @@ def convert_glyphs_to_mag2(
     atoms: list[MagAtom] = []
     atom_idx_by_sig: dict[bytes, int] = {}
     glyphs2: list[MagGlyph2Entry] = []
-    max_err = min(0.14, max(0.06, upem * 0.00014))
+    max_err = min(0.18, max(0.06, upem * 0.00018))
 
     pen = None
     if has_sclx_axis and hb_font is not None:

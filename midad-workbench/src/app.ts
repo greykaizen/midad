@@ -1,6 +1,6 @@
 import { decompress as fzstdDecompress } from "fzstd";
 import { MidadJsBridge } from "/midad-js/midad-midad-core.mjs";
-import { Cached2DRenderer } from "./cached_2d_renderer";
+import { Cached2DRenderer, buildPath2DFromOpsCoords } from "./cached_2d_renderer";
 import { WebGL2SlugRenderer } from "./slug_renderer";
 
 const bridge = MidadJsBridge.getInstance();
@@ -23,6 +23,7 @@ interface CatalogMeta {
     supportsTajweed: boolean;
     wordRefMode?: boolean;
     pagedGlyphs?: boolean;
+    chunkMode?: string;
     pageCount: number;
   }>;
   ornaments: {
@@ -50,12 +51,15 @@ const TAJWEED_LEGEND = [
 
 const binCache = new Map<string, Int8Array>();
 const magCache = new Map<string, any>();
+const mst2Cache = new Map<string, any>();
+const juzCache = new Map<string, any>();
 const marCache = new Map<string, any>();
 const masCache = new Map<string, any>();
 const pageCache = new Map<string, any>();
 const slgCache = new Map<string, any>();
 const matCache = new Map<string, any>();
 const path2dCache = new Map<string, Path2D>();
+const sharedArena = bridge.createArena();
 
 let catalog: CatalogMeta;
 let ornamentsHandle: any = null;
@@ -122,22 +126,83 @@ async function fetchBytes(url: string): Promise<Int8Array> {
   return arr;
 }
 
-async function getMag(key: string, url: string) {
+async function getMag(key: string, url: string, masterTable: any = null) {
   let h = magCache.get(key);
   if (!h) {
-    h = bridge.decodeMag1(await fetchBytes(url));
+    h = bridge.decodeMag3(await fetchBytes(url), masterTable);
     magCache.set(key, h);
   }
   return h;
 }
 
-async function getMar(key: string, url: string) {
+async function getMst2(scriptCode: string) {
+  if (!scriptCode) return null;
+  let h = mst2Cache.get(scriptCode);
+  if (h !== undefined) return h;
+  try {
+    const bytes = await fetchBytes(`/packs/scripts/${scriptCode}.mst2`);
+    bridge.registerScriptTableBytes(scriptCode, bytes);
+    h = bridge.decodeMst2(bytes);
+  } catch {
+    h = null;
+  }
+  mst2Cache.set(scriptCode, h);
+  return h;
+}
+
+async function getMar(key: string, url: string, scriptCode = "") {
   let h = marCache.get(key);
   if (!h) {
-    h = bridge.decodeMar1(await fetchBytes(url));
+    const mst2 = scriptCode ? await getMst2(scriptCode) : null;
+    h = bridge.decodeMar3(await fetchBytes(url), mst2);
     marCache.set(key, h);
   }
   return h;
+}
+
+async function getJuzArchive(editionId: string, juzNo: number) {
+  const key = `${editionId}:juz${juzNo}`;
+  let h = juzCache.get(key);
+  if (!h) {
+    const pad = String(juzNo).padStart(2, "0");
+    h = bridge.decodeMjuz(await fetchBytes(`/packs/mushaf/${editionId}/juz/juz${pad}.mjuz`));
+    if (juzCache.size >= 6) {
+      const oldest = juzCache.keys().next().value;
+      if (oldest) juzCache.delete(oldest);
+    }
+    juzCache.set(key, h);
+  }
+  return h;
+}
+
+async function loadJuz30PageBundle(editionId: string, page: number, runsHandle: any) {
+  const masterKey = `mushaf:${editionId}:master`;
+  const masterTable = await getMag(masterKey, `/packs/mushaf/${editionId}/master_atoms.midad`, null);
+  const est = Math.max(1, Math.min(30, 1 + Math.floor((page - 1) / 20)));
+  const candidates = [est, est - 1, est + 1, est + 2, est - 2].filter((j) => j >= 1 && j <= 30);
+  let archive: any = null;
+  for (const j of candidates) {
+    try {
+      const cand = await getJuzArchive(editionId, j);
+      if (cand.hasPage(page)) {
+        archive = cand;
+        break;
+      }
+    } catch {}
+  }
+  if (!archive) {
+    for (let j = 1; j <= 30; j++) {
+      const cand = await getJuzArchive(editionId, j);
+      if (cand.hasPage(page)) {
+        archive = cand;
+        break;
+      }
+    }
+  }
+  if (!archive) throw new Error(`Page ${page} not found in any MJUZ chunk for ${editionId}`);
+  const pageHandle = archive.decodePageMap(page, runsHandle);
+  const pageMag = archive.decodePageMag(page, masterTable);
+  return { pageHandle, pageMag, masterTable, masterKey };
 }
 
 async function getMas(url: string) {
@@ -198,16 +263,18 @@ function getPath2D(primaryKey: string, primaryTable: any, sourceKind: number, gl
   const k = `${tKey}:${glyphIdx}:${cutPieceIdx}:${clusterLetters}`;
   let p2d = path2dCache.get(k);
   if (!p2d) {
-    let d = "";
     if (sourceKind === 2 && chromeHandle) {
-      d = chromeHandle.itemSvgPath(glyphIdx);
+      p2d = buildPath2DFromOpsCoords(chromeHandle.itemOps(glyphIdx), chromeHandle.itemCoords(glyphIdx));
     } else {
       const tHandle = sourceKind === 1 && ornamentsTableHandle ? ornamentsTableHandle : primaryTable;
-      d = cutPieceIdx >= 0
-        ? tHandle.cutPieceSvgPath(glyphIdx, clusterLetters, cutPieceIdx)
-        : tHandle.glyphSvgPath(glyphIdx);
+      const ops = cutPieceIdx >= 0
+        ? tHandle.cutPieceOps(glyphIdx, clusterLetters, cutPieceIdx)
+        : tHandle.glyphOps(glyphIdx);
+      const coords = cutPieceIdx >= 0
+        ? tHandle.cutPieceCoords(glyphIdx, clusterLetters, cutPieceIdx)
+        : tHandle.glyphCoords(glyphIdx);
+      p2d = buildPath2DFromOpsCoords(ops, coords);
     }
-    p2d = new Path2D(d);
     path2dCache.set(k, p2d);
   }
   return p2d;
@@ -320,24 +387,44 @@ async function renderCurrent() {
   let scene: any;
   let primaryKey = "";
   let primaryTable: any = null;
+  let slugSourceTable: any = null;
   let slgPackDir: string | null = null;
   let tDecodeEnd = t0;
 
   if (state.surface === "mushaf") {
     const meta = catalog.mushaf.find((m) => m.editionId === state.edition);
     const pad = String(state.page).padStart(3, "0");
-    primaryKey = meta?.pagedGlyphs ? `mushaf:${state.edition}:p${pad}` : `mushaf:${state.edition}`;
-    const magUrl = meta?.pagedGlyphs
-      ? `/packs/mushaf/${state.edition}/pages/p${pad}.glyphs.midad`
-      : `/packs/mushaf/${state.edition}/glyphs.midad`;
-    primaryTable = await getMag(primaryKey, magUrl);
-    const runsHandle = meta?.wordRefMode ? await getMar(`mushaf:${state.edition}`, `/packs/mushaf/${state.edition}/runs.midad`) : null;
-    const pageHandle = await getPage(state.edition, state.page, runsHandle);
-    const leftPageHandle = state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)
-      ? await getPage(state.edition, state.page + 1, runsHandle)
+    const runsHandle = meta?.wordRefMode
+      ? await getMar(`mushaf:${state.edition}`, `/packs/mushaf/${state.edition}/runs.midad`, meta?.scriptCode ?? "")
       : null;
+
+    let pageHandle: any;
+    let leftPageHandle: any = null;
+    if (meta?.chunkMode === "juz30") {
+      const bundle = await loadJuz30PageBundle(state.edition, state.page, runsHandle);
+      primaryKey = `mushaf:${state.edition}:p${pad}`;
+      primaryTable = bundle.pageMag;
+      slugSourceTable = bundle.masterTable;
+      slgPackDir = bundle.masterKey;
+      pageHandle = bundle.pageHandle;
+      if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
+        const lBundle = await loadJuz30PageBundle(state.edition, state.page + 1, runsHandle);
+        leftPageHandle = lBundle.pageHandle;
+      }
+    } else {
+      primaryKey = meta?.pagedGlyphs ? `mushaf:${state.edition}:p${pad}` : `mushaf:${state.edition}`;
+      const magUrl = meta?.pagedGlyphs
+        ? `/packs/mushaf/${state.edition}/pages/p${pad}.glyphs.midad`
+        : `/packs/mushaf/${state.edition}/glyphs.midad`;
+      primaryTable = await getMag(primaryKey, magUrl);
+      slugSourceTable = primaryTable;
+      pageHandle = await getPage(state.edition, state.page, runsHandle);
+      if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
+        leftPageHandle = await getPage(state.edition, state.page + 1, runsHandle);
+      }
+      if (!meta?.pagedGlyphs) slgPackDir = `mushaf/${state.edition}`;
+    }
     const tajHandle = meta?.supportsTajweed ? await getMas(`/packs/mushaf/${state.edition}/spans.midad`) : null;
-    if (!meta?.pagedGlyphs) slgPackDir = `mushaf/${state.edition}`;
     tDecodeEnd = performance.now();
 
     scene = bridge.layoutMushafPageV2(
@@ -377,7 +464,8 @@ async function renderCurrent() {
       ? `/packs/mushaf/${meta.sharedGlyphsMushaf}/glyphs.midad`
       : `/packs/ayah/${state.fontId}/glyphs.midad`;
     primaryTable = await getMag(primaryKey, magUrl);
-    const runsHandle = await getMar(`ayah:${state.fontId}`, `/packs/ayah/${state.fontId}/runs.midad`);
+    slugSourceTable = primaryTable;
+    const runsHandle = await getMar(`ayah:${state.fontId}`, `/packs/ayah/${state.fontId}/runs.midad`, meta?.scriptCode ?? "");
     const tajHandle = meta?.supportsTajweed ? await getMas(`/packs/ayah/${state.fontId}/spans.midad`) : null;
     if (!meta?.sharedGlyphsMushaf) slgPackDir = `ayah/${state.fontId}`;
     tDecodeEnd = performance.now();
@@ -442,7 +530,7 @@ async function renderCurrent() {
     const svgText = scene.exportSvg();
     await paintQvpSvg(svgText, scene.width, scene.height);
     const tEnd = performance.now();
-    updateHud("SVG Direct", tDecodeEnd - t0, 0, tEnd - tDecodeEnd, scene);
+    updateHud("SVG Direct", tDecodeEnd - t0, 0, tEnd - tDecodeEnd, "-", scene, 0);
     lastScene = scene;
     lastPrimaryTableKey = `qvp:${pad}`;
     lastPrimaryTable = null;
@@ -453,29 +541,54 @@ async function renderCurrent() {
   const tLayoutEnd = performance.now();
   const slugCanvas = document.getElementById("slugCanvas") as HTMLCanvasElement;
   let usedBackend = state.backend.toUpperCase();
+  let gpuLabel = "-";
 
-  if (state.backend === "slug" && slgPackDir) {
-    const slgHandle = await getSlg1(slgPackDir);
-    if (slgHandle && primaryTable.atomCount > 0) {
+  if (state.backend === "slug" && slugSourceTable && (slugSourceTable.effectiveAtomCount > 0 || slgPackDir)) {
+    const useCompactPerPage = primaryTable && primaryTable.atomCount === 0 && primaryTable.sharedAtomCount > 0;
+    const slgKey = useCompactPerPage ? primaryKey : (slgPackDir ?? primaryKey);
+    let slgHandle = slgCache.get(slgKey);
+    if (!slgHandle) {
+      if (useCompactPerPage) {
+        slgHandle = bridge.buildCompactSlugForPage(primaryTable);
+      } else {
+        if (slgPackDir && !slgPackDir.includes(":master")) {
+          slgHandle = await getSlg1(slgPackDir);
+        }
+        if (!slgHandle && slugSourceTable.effectiveAtomCount > 0) {
+          slgHandle = bridge.buildSlugFromAtoms(slugSourceTable);
+        }
+      }
+      if (slgHandle) {
+        if (slgCache.size >= 24) {
+          const oldest = slgCache.keys().next().value;
+          if (oldest) slgCache.delete(oldest);
+        }
+        slgCache.set(slgKey, slgHandle);
+      }
+    }
+    if (slgHandle) {
       try {
         if (!slugRenderer) slugRenderer = new WebGL2SlugRenderer(slugCanvas);
-        slugRenderer.uploadSlugPack(slgPackDir, slgHandle);
-        const atomInstances = JSON.parse(scene.expandSlugInstancesJson());
+        slugRenderer.uploadSlugPack(slgKey, slgHandle);
+        scene.fillArena(sharedArena);
+        slgHandle.remapArenaIds(sharedArena);
         paintCanvasDirect(scene, primaryKey, primaryTable, true);
         slugCanvas.style.display = "block";
-        slugRenderer.renderInstances(
-          slgPackDir,
+        const stats = slugRenderer.renderArena(
+          slgKey,
           scene.width,
           scene.height,
           window.devicePixelRatio || 1,
-          atomInstances,
+          sharedArena,
           state.stemWeight,
           state.loupeEnabled ? 1.0 : 0.0
         );
-        usedBackend = `WebGL2 Slug (${atomInstances.length} atoms)`;
+        usedBackend = `WebGL2 Slug v3 (${stats.renderedAtoms} atoms)`;
+        gpuLabel = `${stats.uploadMs.toFixed(2)}/${stats.drawMs.toFixed(2)}ms`;
       } catch (e) {
         console.warn("WebGL2 Slug fallback -> Cached2D", e);
         slugCanvas.style.display = "none";
+        scene.fillArena(sharedArena);
         cached2D.paintScene(
           document.getElementById("midadCanvas") as HTMLCanvasElement,
           scene,
@@ -487,11 +600,13 @@ async function renderCurrent() {
         usedBackend = "Cached2D (Fallback)";
       }
     } else {
+      scene.fillArena(sharedArena);
       slugCanvas.style.display = "none";
       paintCanvasDirect(scene, primaryKey, primaryTable, false);
       usedBackend = "Canvas2D (Paged)";
     }
   } else if (state.backend === "cached2d") {
+    scene.fillArena(sharedArena);
     slugCanvas.style.display = "none";
     const staticKey = `${primaryKey}:${state.layoutMode}:${state.page}:${state.surah}:${state.startAyah}-${state.endAyah}:${state.theme}:${state.viewportWidth}:${state.scale}:${state.tajweed}:${state.harakatOpacity}:${state.twoToneHarakat}:${state.accessibleTajweed}:${state.knuthPlassDp}:${state.ruledLines}:${state.hifzMask}:${state.hifzPacerCutoff}:${state.loupeEnabled}`;
     const res = cached2D.paintScene(
@@ -502,30 +617,70 @@ async function renderCurrent() {
       staticKey,
       state.loupeEnabled
     );
-    usedBackend = res.cacheHit ? "Cached2D (HIT)" : "Cached2D (Build)";
+    usedBackend = res.cacheHit ? "Cached2D v3 (HIT)" : "Cached2D v3 (Build)";
   } else {
+    scene.fillArena(sharedArena);
     slugCanvas.style.display = "none";
     paintCanvasDirect(scene, primaryKey, primaryTable, false);
-    usedBackend = "Canvas2D";
+    usedBackend = "Canvas2D v3";
   }
 
   const tPaintEnd = performance.now();
-  updateHud(usedBackend, tDecodeEnd - t0, tLayoutEnd - tDecodeEnd, tPaintEnd - tLayoutEnd, scene);
+  const decMs = tDecodeEnd - t0;
+  const layMs = tLayoutEnd - tDecodeEnd;
+  const paintMs = tPaintEnd - tLayoutEnd;
+  updateHud(usedBackend, decMs, layMs, paintMs, gpuLabel, scene, sharedArena.atomCount);
+  (window as any).__midadTelemetry = {
+    backend: usedBackend,
+    decodeMs: Number(decMs.toFixed(2)),
+    layoutMs: Number(layMs.toFixed(2)),
+    paintMs: Number(paintMs.toFixed(2)),
+    gpuLabel,
+    glyphCount: scene.glyphCount,
+    atomCount: sharedArena.atomCount,
+    hitBoxCount: scene.hitBoxCount,
+    heapMB: (performance as any).memory ? Number(((performance as any).memory.usedJSHeapSize / (1024 * 1024)).toFixed(1)) : null,
+  };
   lastScene = scene;
   lastPrimaryTableKey = primaryKey;
   lastPrimaryTable = primaryTable;
   (window as any).__midadReady = true;
 }
 
-function updateHud(backendLabel: string, decMs: number, layMs: number, paintMs: number, scene: any) {
+function updateHud(backendLabel: string, decMs: number, layMs: number, paintMs: number, gpuLabel: string, scene: any, atomCnt = 0) {
   document.getElementById("tBackend")!.textContent = backendLabel;
   document.getElementById("tDecode")!.textContent = `${decMs.toFixed(1)}ms`;
   document.getElementById("tLayout")!.textContent = `${layMs.toFixed(1)}ms`;
   document.getElementById("tPaint")!.textContent = `${paintMs.toFixed(1)}ms`;
+  const gpuEl = document.getElementById("tGpu");
+  if (gpuEl) gpuEl.textContent = gpuLabel;
   document.getElementById("tPaths")!.textContent = String(scene.glyphCount);
+  const atEl = document.getElementById("tAtoms");
+  if (atEl) atEl.textContent = String(atomCnt);
   document.getElementById("tWords")!.textContent = String(scene.hitBoxCount);
   document.getElementById("tAudio")!.textContent = state.activeAudioMs >= 0 ? `${(state.activeAudioMs / 1000).toFixed(2)}s` : "-";
 }
+
+async function runBench60Frames(): Promise<{ medianMs: number; p99Ms: number; minMs: number; frames: number; backend: string }> {
+  const times: number[] = [];
+  for (let f = 0; f < 60; f++) {
+    const t0 = performance.now();
+    await renderCurrent();
+    times.push(performance.now() - t0);
+  }
+  const sorted = [...times].sort((a, b) => a - b);
+  const res = {
+    frames: 60,
+    minMs: Number(sorted[0].toFixed(2)),
+    medianMs: Number(sorted[Math.floor(sorted.length / 2)].toFixed(2)),
+    p99Ms: Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))].toFixed(2)),
+    backend: (window as any).__midadTelemetry?.backend ?? state.backend,
+  };
+  const gpuEl = document.getElementById("tGpu");
+  if (gpuEl) gpuEl.textContent = `med=${res.medianMs}ms p99=${res.p99Ms}ms`;
+  return res;
+}
+(window as any).runMidadBench60 = runBench60Frames;
 
 function populateEditionDropdown() {
   const sel = document.getElementById("editionSelect") as HTMLSelectElement;
@@ -812,7 +967,10 @@ async function init() {
       const elapsed = performance.now() - state.audioOriginPerf;
       const span = state.audioEndMs - state.audioStartMs;
       state.activeAudioMs = state.audioStartMs + (elapsed % span);
-      await renderCurrent();
+      const benchBtn = document.getElementById("bench60Btn");
+  if (benchBtn) benchBtn.onclick = () => { runBench60Frames(); };
+
+  await renderCurrent();
       state.audioRafId = requestAnimationFrame(tick);
     };
     state.audioRafId = requestAnimationFrame(tick);
@@ -893,6 +1051,9 @@ async function init() {
       : `<span style="color:var(--muted)">No Tajweed rule</span>`;
     insp.innerHTML = `<div><strong style="font-size:20px;margin-right:10px" dir="rtl">${hit.text}</strong> [${hit.surah}:${hit.ayah}:${hit.wordPos}] (${hit.tokenType})${makhrajInfo}${rootInfo}${waqf}${riwayahInfo}</div><div>${tjHtml}</div>`;
   };
+
+  const benchBtn = document.getElementById("bench60Btn");
+  if (benchBtn) benchBtn.onclick = () => { runBench60Frames(); };
 
   await renderCurrent();
 }

@@ -1,4 +1,4 @@
-# MIDAD Binary Pack Specifications (v1 Baseline + v2 Architecture)
+# MIDAD Binary Pack Specifications (v1 Baseline + v2 + v3 `MIDAD3`)
 
 All multi-byte integers are **little-endian**. `quant` is fixed-point units per design-coordinate unit (`1` for high-UPM `>= 2000` PUA fonts, `2–10` for smaller fonts). Coordinates use **relative delta + zigzag varint** encoding. Screen coordinates follow **Y-down** convention.
 
@@ -95,3 +95,15 @@ Marginalia[]:
 Packed at **`MAG2` Atom granularity** (`~15–35 Q curves` per atom) for minimal fragment shader divergence:
 - **`curveTexels` (`Float32` `RGBA` × `N`):** Stores quadratic segments `(p0x, p0y, p1x, p1y)` with `p2` stored in contiguous strip or paired next texel (`(p2x, p2y, bandTerminate, 0)`).
 - **`bandHeaders` (`Uint32` `RG` × `M`):** `(curveStartOffset, curveCount)` for `B_h` horizontal bands + `B_v` vertical bands per atom, pre-sorted descending by curve `maxX` (horizontal rays) and `maxY` (vertical rays) for early loop termination in GLSL ES 3.0.
+
+---
+
+## 5. `MIDAD3` Columnar SoA, Velocity Prediction & `MJUZ` JBIG2 Architecture (`MAG3` / `MAR3` / `MAP3` / `MST2` / `MJUZ`)
+
+| Magic | Role | Status | Key v3 Gains |
+|---|---|---|---|
+| `MAG3` | **Columnar SoA + Velocity MTX3 Glyph Table** | Production v3 | Separates `kind[]`, `windingMeta[]`, column-wise `bbox[4][]`, `refCounts[]`, `atomRefs[]`, affine `(sx_permille, sy_permille)`, conditional `hasSclx`, and `MTX3` 2nd-order velocity-predicted coordinates compressed via dict-free `Zstd-22`. |
+| `MST2` | **Canonical Script Strings + Ayah Skeleton** | Production v3 | Adds sorted canonical Ayah `(surah, ayah, [(stringIdx, tokenType, waqfCode)])` skeletons across all 12 script traditions (`2.36 MiB` total). |
+| `MAR3` | **Sparse Step-Mask + Skeleton Word Runs** | Production v3 | Uses `stepZeroMask` (`bit0=xAdv!=0, bit1=xOff!=0, bit2=yOff!=0, bits 3..7=flags`) with tuple-local correlation + optional `omitAyahTokens` (reconstructed 1:1 from `MST2`), shrinking Ayah packs to **`10–210 KB` glyphs + `202–534 KB` runs**. |
+| `MAP3` | **Columnar SoA Mushaf Page** | Production v3 | Stores delta-coded `ayahId`, columnar coordinates, `(1000+zigzag)` `scaleX`, and SoA lines/words/glyphs (`~908–1053 KB` total for 604–847 pages). |
+| `MJUZ` | **Solid 30-Juz Streamable Archive + `MasterAtomPool`** | Production v3 | Pairs a deduplicated edition-wide `master_atoms.midad` (`Vector-JBIG2` Hausdorff + Euler parity + quantized affine instancing) with 30 solid `Zstd-22` `juzXX.mjuz` archives (`~230–310 KB` per Juz). |

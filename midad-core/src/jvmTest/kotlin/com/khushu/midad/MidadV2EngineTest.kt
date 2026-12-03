@@ -102,4 +102,45 @@ class MidadV2EngineTest {
         val cardSvg = MidadSvgExporter.exportQuoteCardSvg(scene, glyphs, "Al-Fatihah", "1:1-7", null, chrome)
         assertTrue(cardSvg.contains("<svg") && cardSvg.contains("Al-Fatihah"))
     }
+
+    @Test
+    fun testsZeroGcSceneArenaAndMidadSlugBuilder() {
+        val root = packsRoot()
+        val aDir = root.resolve("ayah/dk_madina_v2")
+        val glyphs = MidadPackCodec.decodeMag1(aDir.resolve("glyphs.midad").readBytes())
+        val runs = MidadPackCodec.decodeMar1(aDir.resolve("runs.midad").readBytes())
+        val spans = MidadPackCodec.decodeMas1(aDir.resolve("spans.midad").readBytes())
+
+        val opts = MidadLayoutEngine.RenderOptions(
+            layoutMode = MidadLayoutMode.READING,
+            theme = MidadThemePreset.LIGHT,
+            viewportWidth = 600f,
+            tajweedEnabled = true,
+        )
+        val scene = MidadLayoutEngine.layoutAyahRuns(runs.surah(1), runs, glyphs, spans, opts)
+        val arena = MidadSceneBuffer()
+        arena.populateFromScene(scene, glyphs)
+        assertTrue(arena.glyphCount == scene.glyphs.size)
+        assertTrue(arena.atomCount > 0, "Expected expanded atom instances inside zero-GC arena")
+
+        // Reuse same arena cleanly across a second render without allocating new backing storage
+        val prevCap = arena.atomIds.size
+        arena.populateFromScene(scene, glyphs)
+        assertEquals(prevCap, arena.atomIds.size)
+
+        // Verify pure-Kotlin MidadSlugBuilder + compact per-page table builder on kfqpc_v4 juz01 page 3
+        val atoms = if (glyphs.atoms.isNotEmpty()) glyphs.atoms else glyphs.sharedAtoms
+        val builtSlug = MidadSlugBuilder.buildFromAtoms(atoms)
+        assertEquals(atoms.size, builtSlug.atoms.size)
+        assertTrue(builtSlug.curveFloats.isNotEmpty())
+        assertTrue(builtSlug.bandRefs.isNotEmpty())
+
+        val v4Dir = root.resolve("mushaf/kfqpc_v4")
+        val v4Master = MidadPackCodec.decodeMag1(v4Dir.resolve("master_atoms.midad").readBytes())
+        val v4Juz = MidadPackCodec.decodeMjuz(v4Dir.resolve("juz/juz01.mjuz").readBytes())
+        val v4P3Mag = MidadPackCodec.decodeMag3(v4Juz.pages[3]!!.second, v4Master.atoms)
+        val (compactSlug, remap) = MidadSlugBuilder.buildCompactForTable(v4P3Mag)
+        assertTrue(compactSlug.atoms.size in 100..2500, "Compact page Slug atom count should be tiny vs 180k master pool, got ${compactSlug.atoms.size}")
+        assertEquals(compactSlug.atoms.size, remap.size)
+    }
 }

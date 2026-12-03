@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MIDAD v2 (مِداد) — Vector Typography &amp; WebGL2 Slug Lab</title>
+  <title>MIDAD v3 (مِداد) — Extreme Compression &amp; Zero-GC Slug Engine</title>
   <style>
     :root {
       --bg: #0f141b;
@@ -151,8 +151,8 @@
 <body>
   <aside>
     <div class="brand">
-      <h1>MIDAD v2 مِداد</h1>
-      <span>KMP + Slug Lab</span>
+      <h1>MIDAD v3 مِداد</h1>
+      <span>Zero-GC + JBIG2 Slug</span>
     </div>
 
     <div class="group">
@@ -309,13 +309,16 @@
 
   <main>
     <div class="hud" id="telemetryHud">
-      <span>Engine: <strong id="tBackend">MIDAD2 KMP</strong></span>
+      <span>Engine: <strong id="tBackend">MIDAD3 KMP</strong></span>
       <span>Decode: <strong id="tDecode">-</strong></span>
       <span>Layout: <strong id="tLayout">-</strong></span>
       <span>Paint: <strong id="tPaint">-</strong></span>
+      <span>Upload/Draw: <strong id="tGpu">-</strong></span>
       <span>Glyphs: <strong id="tPaths">-</strong></span>
+      <span>Atoms: <strong id="tAtoms">-</strong></span>
       <span>Words: <strong id="tWords">-</strong></span>
       <span>Waqt: <strong id="tAudio">-</strong></span>
+      <button id="bench60Btn" style="padding:3px 8px;font-size:11px">Bench 60f</button>
     </div>
 
     <div class="stage">

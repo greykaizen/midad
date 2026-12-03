@@ -130,6 +130,63 @@ def _core_pixel_diff_pct(ref_mask: np.ndarray, test_mask: np.ndarray) -> float:
     return 100.0 * hard_err / max(1, h * w)
 
 
+def _iter_mushaf_pages(
+    mdir: Path,
+    *,
+    mar_data: dict | None = None,
+    page_nums: set[int] | None = None,
+    eager_reconstruct: bool = True,
+):
+    """Yield (page_no, page_dict, page_mag) across either v2 pages/ or v3 juz30 MJUZ archives."""
+    juz_dir = mdir / "juz"
+    master_file = mdir / "master_atoms.midad"
+    shared_atoms = None
+    if master_file.exists():
+        shared_atoms = decode_mag_any(master_file.read_bytes(), eager_reconstruct=False).atoms
+    shared_mag = None
+    if (mdir / "glyphs.midad").exists():
+        shared_mag = decode_mag_any(
+            (mdir / "glyphs.midad").read_bytes(),
+            shared_atoms=shared_atoms,
+            eager_reconstruct=eager_reconstruct,
+        )
+
+    if juz_dir.exists() and any(juz_dir.glob("juz*.mjuz")):
+        from .v3_codec import decode_mjuz
+
+        entries: list[tuple[int, bytes, bytes]] = []
+        for jf in sorted(juz_dir.glob("juz*.mjuz")):
+            for pno, (mp_b, mg_b) in decode_mjuz(jf.read_bytes()).items():
+                if page_nums is None or pno in page_nums:
+                    entries.append((pno, mp_b, mg_b))
+        entries.sort(key=lambda x: x[0])
+        for pno, mp_b, mg_b in entries:
+            pg = decode_map_any(mp_b, mar_data=mar_data)
+            mg = (
+                decode_mag_any(mg_b, shared_atoms=shared_atoms, eager_reconstruct=eager_reconstruct)
+                if mg_b
+                else shared_mag
+            )
+            assert mg is not None, f"Missing page glyph pack for {mdir.name} p{pno}"
+            yield pno, pg, mg
+        return
+
+    pages_dir = mdir / "pages"
+    is_paged = (pages_dir / "p001.glyphs.midad").exists()
+    for pf in sorted(pages_dir.glob("p*.mpage")):
+        pno = int(pf.stem[1:])
+        if page_nums is not None and pno not in page_nums:
+            continue
+        pg = decode_map_any(pf.read_bytes(), mar_data=mar_data)
+        mg = (
+            decode_mag_any((pages_dir / f"{pf.stem}.glyphs.midad").read_bytes(), shared_atoms=shared_atoms, eager_reconstruct=eager_reconstruct)
+            if is_paged
+            else shared_mag
+        )
+        assert mg is not None
+        yield pno, pg, mg
+
+
 def verify_gate_g1() -> dict:
     """Gate G1: Exact canonical SHA-256 and 6,236-ayah text equality."""
     db = sqlite3.connect(ASSETS_DIR / "s0_canonical.db")
@@ -196,10 +253,7 @@ def verify_gate_g1() -> dict:
         meta = json.loads((pdir / "meta.json").read_text())
         assert meta["textSha256"] == script_sha["uthmani"], f"G1 SHA mismatch in meta.json for {cid}"
         reconstructed_ayahs: dict[tuple[int, int], list[str]] = {}
-        page_files = sorted((mdir / "pages").glob("p*.mpage"))
-        for pf in page_files:
-            pg = decode_map_any(pf.read_bytes())
-            pg_mag = decode_mag_any((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes())
+        for _pno, pg, pg_mag in _iter_mushaf_pages(mdir, eager_reconstruct=False):
             for w in pg["words"]:
                 reconstructed_ayahs.setdefault((w["surah_no"], w["ayah_no"]), []).append(w["text"])
                 for gi in range(w["first_glyph_idx"], w["first_glyph_idx"] + w["glyph_count"]):
@@ -232,39 +286,41 @@ def verify_gate_g2() -> dict:
         if not mdir.is_dir():
             continue
         eid = mdir.name
-        is_paged = (mdir / "pages" / "p001.glyphs.midad").exists()
-        shared_mag = None if is_paged else decode_mag_any((mdir / "glyphs.midad").read_bytes())
         runs_file = mdir / "runs.midad"
         mushaf_mar = decode_mar_any(runs_file.read_bytes()) if runs_file.exists() else None
         meta = json.loads((mdir / "meta.json").read_text())
-        page_files = sorted((mdir / "pages").glob("p*.mpage"))
-        assert len(page_files) == meta["pageCount"], f"G2 pageCount mismatch for {eid}"
+        is_paged = (mdir / "pages" / "p001.glyphs.midad").exists() or (mdir / "juz").exists()
+        pages_seen = 0
         total_words = 0
-        total_glyphs = 0 if is_paged else len(shared_mag.glyphs)
-        for pf in page_files:
-            pg = decode_map_any(pf.read_bytes(), mar_data=mushaf_mar)
-            mag = decode_mag_any((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes()) if is_paged else shared_mag
+        total_glyphs = 0
+        shared_counted = False
+        for pno, pg, mag in _iter_mushaf_pages(mdir, mar_data=mushaf_mar, eager_reconstruct=False):
+            pages_seen += 1
             if is_paged:
                 total_glyphs += len(mag.glyphs)
+            elif not shared_counted:
+                total_glyphs = len(mag.glyphs)
+                shared_counted = True
             assert pg["pageWidth"] > 0 and pg["pageHeight"] > 0
-            assert pg["lines"], f"Empty lines in {eid}/{pf.name}"
+            assert pg["lines"], f"Empty lines in {eid}/p{pno:03d}"
             for gl in pg["glyphs"]:
-                assert 0 <= gl["glyph_idx"] < len(mag.glyphs), f"Invalid glyphIdx in {eid}/{pf.name}"
+                assert 0 <= gl["glyph_idx"] < len(mag.glyphs), f"Invalid glyphIdx in {eid}/p{pno:03d}"
             # Verify line word slices & RTL progression for multi-word ayah lines
             covered = 0
             for ln in pg["lines"]:
                 fw, wc = ln["first_word_idx"], ln["word_count"]
-                assert fw == covered, f"Non-contiguous line words in {eid}/{pf.name}"
+                assert fw == covered, f"Non-contiguous line words in {eid}/p{pno:03d}"
                 covered += wc
                 if ln["line_type"] == 0 and wc >= 2 and eid != "madani_1441":
                     ws = pg["words"][fw : fw + wc]
                     for i in range(len(ws) - 1):
                         assert ws[i]["x"] >= ws[i + 1]["x"] - 1e-2, (
-                            f"Non-RTL order in {eid}/{pf.name} line {ln['line_number']}"
+                            f"Non-RTL order in {eid}/p{pno:03d} line {ln['line_number']}"
                         )
-            assert covered == len(pg["words"]), f"Uncovered words in {eid}/{pf.name}"
+            assert covered == len(pg["words"]), f"Uncovered words in {eid}/p{pno:03d}"
             total_words += len(pg["words"])
-        mushaf_results[eid] = {"pages": len(page_files), "words": total_words, "glyphs": total_glyphs}
+        assert pages_seen == meta["pageCount"], f"G2 pageCount mismatch for {eid}: {pages_seen} != {meta['pageCount']}"
+        mushaf_results[eid] = {"pages": pages_seen, "words": total_words, "glyphs": total_glyphs}
     return mushaf_results
 
 
@@ -314,9 +370,7 @@ def verify_gate_g3(samples_per_font: int = 8) -> dict:
     if kfq_dir.exists():
         max_k_err = 0.0
         checked_k = 0
-        for pno in (1, 42):
-            pmag_path = kfq_dir / "pages" / f"p{pno:03d}.glyphs.midad"
-            kmag = decode_mag_any((pmag_path if pmag_path.exists() else kfq_dir / "glyphs.midad").read_bytes())
+        for pno, _pg, kmag in _iter_mushaf_pages(kfq_dir, page_nums={1, 42}, eager_reconstruct=True):
             ttf_path = FONTS_BY_ID["kfqpc_v1"].resolved_path() / f"qpc_page_{pno}.TTF"
             ft_face = freetype.Face(str(ttf_path))
             ft_face.set_pixel_sizes(0, px_upem)
@@ -459,11 +513,7 @@ def verify_gate_g6() -> dict:
         mushaf_mar = decode_mar_any(runs_file.read_bytes()) if runs_file.exists() else None
         checked_pairs = 0
         min_gap_fu = float("inf")
-        for pno in (1, 2, 3, 4, 42, 604):
-            pf = mdir / "pages" / f"p{pno:03d}.mpage"
-            if not pf.exists():
-                continue
-            pg = decode_map_any(pf.read_bytes(), mar_data=mushaf_mar)
+        for pno, pg, _mag in _iter_mushaf_pages(mdir, mar_data=mushaf_mar, page_nums={1, 2, 3, 4, 42, 604}, eager_reconstruct=False):
             for ln in pg["lines"]:
                 if ln["line_type"] != 0 or ln["word_count"] < 2:
                     continue
@@ -475,7 +525,7 @@ def verify_gate_g6() -> dict:
                     checked_pairs += 1
                     min_gap_fu = min(min_gap_fu, gap)
                     assert gap >= -2.0, (
-                        f"G6 ink overlap ({gap:.1f}fu) in {eid}/{pf.name} line {ln['line_number']}: "
+                        f"G6 ink overlap ({gap:.1f}fu) in {eid}/p{pno:03d} line {ln['line_number']}: "
                         f"{ws[i]['text']!r} vs {ws[i+1]['text']!r}"
                     )
         results[eid] = {"checkedPairs": checked_pairs, "minInkGapFu": round(min_gap_fu, 1)}
@@ -534,6 +584,27 @@ def verify_gate_g9(samples_per_font: int = 8) -> dict:
             max_h = max(max_h, h_dist)
             assert h_dist <= 0.35, f"G9 Hausdorff {h_dist:.4f} > 0.35 UPM in {fid} gid={g.native_gid}"
         results[fid] = {"checked": len(cands), "maxHausdorffUpm": round(max_h, 4)}
+
+    kfq1_dir = PACKS_DIR / "mushaf" / "kfqpc_v1"
+    if kfq1_dir.exists():
+        k_checked = 0
+        for pno, _pg, kmag in _iter_mushaf_pages(kfq1_dir, page_nums={1, 42}, eager_reconstruct=True):
+            ttf_path = FONTS_BY_ID["kfqpc_v1"].resolved_path() / f"qpc_page_{pno}.TTF"
+            khb = hb.Font(hb.Face(hb.Blob.from_file_path(str(ttf_path))))
+            kupem = float(khb.face.upem)
+            for g in [gg for gg in kmag.glyphs if (gg.native_gid >> 16) == pno and len(gg.commands) > 10][:6]:
+                orig_cmds: list[tuple] = []
+                khb.draw_glyph(g.native_gid & 0xFFFF, pen, orig_cmds)
+                if not orig_cmds:
+                    continue
+                ref_top = extract_topological_invariants(orig_cmds, upem=kupem)
+                tst_top = extract_topological_invariants(g.commands, upem=kupem)
+                assert ref_top[:3] == tst_top[:3], (
+                    f"G9 MasterAtomPool Euler mismatch in kfqpc_v1 p{pno} gid={g.native_gid & 0xFFFF}: "
+                    f"ref={ref_top[:3]} vs pool={tst_top[:3]}"
+                )
+                k_checked += 1
+        results["kfqpc_v1_pool"] = {"checked": k_checked, "eulerOk": True}
 
     study_dir = PACKS_DIR / "study"
     mrm = decode_mrm1((study_dir / "study.mrm1").read_bytes())

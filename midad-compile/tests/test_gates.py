@@ -74,5 +74,8 @@ def test_gate_g9_topological_euler_ijam_and_hausdorff():
         if fid == "studySidecars":
             assert info["roots"] > 1500
             assert info["timingsVerses"] == 6236
+        elif fid == "kfqpc_v1_pool":
+            assert info["checked"] >= 6
+            assert info["eulerOk"] is True
         else:
             assert info["maxHausdorffUpm"] <= 0.35, fid

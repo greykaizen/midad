@@ -56,3 +56,42 @@ Directly measured in `/home/kaizen/Work/Khushu/midad/packs/` across all **24 Aya
 - **`ornaments/chrome.qvo2` + glyphs**: `481.1 KB` (`299 KB` `QVO2` containing all `114` Surah calligraphy banners + `2` corner rosettes + OKLCH `palettes.json`).
 - **`study/`**: `5.05 MB` (`648 KB` `study.mrm1` for `1,651` Arabic roots / `814` Mutashabihat phrases / `53,810` Riwayah diffs, `waqf_glossary.json`, and `12` reciter `MAT1` `120fps` word timings).
 - **`dk_madina_v2` `SLG1` + `Zstd` Dictionary Lab**: `glyphs.slg1` GPU curve+band index is `518,004 B` (`505.9 KB`). On `604` `dk_madina_v2` `MAP2` pages, `MAP2` raw = `2,155,378 B` → standard dict-free `Zstd-19` = `1,265,449 B` → `Zstd-19` with `112 KB` trained `.zdict` = `1,138,270 B` (`-10.1%` extra, kept dict-free at runtime for zero-WASM `fzstd` browser compatibility).
+
+---
+
+## v3 Measured Production Pack Ledger (`MIDAD3`: `MAG3` / `MAR3` / `MAP3` / `MST2` / `MJUZ` / `Zstd-22`)
+
+Directly measured on disk in `/home/kaizen/Work/Khushu/midad/packs/` after `v3_packer` compilation (`172,803,851 B` = **`164.80 MiB` total**, down from `222.48 MB` in v2 and `400+ MB` in v1):
+- **`ayah/` (all 24 packs)**: **`17.91 MiB`** (down from `23.50 MB`)
+- **`mushaf/` (all 15 editions)**: **`138.11 MiB`** (down from `192.57 MB`)
+- **`scripts/` (`MST1` + `MST2`), `ornaments/`, `study/`**: `3.22 MiB` + `0.47 MiB` + `5.05 MiB`
+
+| Pack | `glyphs` / `master` | `pages` / `juz30` | `runs` / `spans` / `slg1` | **Total v3 Size** | Savings vs v1 / v2 |
+|---|---|---|---|---|---|
+| `ayah/noto_naskh_clean` | `10.4 KB` | — | `202.4 KB` | **`213.6 KB`** | Full 6,236-ayah Naskh vector pack |
+| `ayah/scheherazade_clean` | `17.4 KB` | — | `208.3 KB` | **`226.5 KB`** | **-84.9% vs v1** (`1.50 MB`), **-44.7% vs v2** |
+| `ayah/me_quran` | `15.5 KB` | — | `381.5 KB` + `544.1 KB` | **`941.9 KB`** | `397 KB` w/o Tajweed spans |
+| `ayah/amiri_quran` | `37.9 KB` | — | `387.2 KB` + `544.1 KB` | **`969.9 KB`** | `425 KB` w/o Tajweed spans |
+| `ayah/lpmq_indonesia` | `52.3 KB` | — | `389.0 KB` + `544.1 KB` | **`986.1 KB`** | `441 KB` w/o spans (`-18.5% vs v2`) |
+| `ayah/uthmani_hafs_v18` | `97.4 KB` | — | `401.2 KB` + `544.1 KB` | **`1,043.4 KB`** | **-77.8% vs v1** (`4.70 MB`), **-18.5% vs v2** |
+| `ayah/indopak_nastaleeq` | `49.0 KB` | — | `522.2 KB` + `544.1 KB` | **`1,116.1 KB`** | **-75.5% vs v1** (`4.56 MB`), **-19.1% vs v2** |
+| `ayah/dk_madina_v2` *(with `SLG1`)* | `210.8 KB` | — | `492.6 KB` + `544.1 KB` + `473.8 KB` | **`1,722.1 KB`** | **-64.7% vs v1** (`4.88 MB`), core w/o `SLG1` `1.22 MiB` |
+| `mushaf/uthmani_hafs_v18` (604p) | `279.2 KB` | `955.6 KB` | `625.9 KB` + `544.1 KB` | **`2.35 MiB`** | **-82.8% vs v1** (`13.63 MB`), **-15.5% vs v2** |
+| `mushaf/indopak_15_nastaleeq` (610p) | `146.5 KB` | `973.9 KB` | `720.4 KB` + `544.1 KB` | **`2.33 MiB`** | **-81.5% vs v1** (`12.61 MB`), **-16.2% vs v2** |
+| `mushaf/madinah_warsh` (604p) | `710.5 KB` | `961.0 KB` | `811.6 KB` | **`2.43 MiB`** | **-18.2% vs v2** (`2.97 MB`) |
+| `mushaf/dk_madina_v2` (604p `SCLX`) | `1,229.7 KB` | `964.8 KB` | `2,066.4 KB` + `544.1 KB` | **`4.69 MiB`** | **-76.4% vs v1** (`19.85 MB`), layout+glyphs **`2.14 MiB`** |
+| `mushaf/madani_1441` (604p `MJUZ`) | `15.72 MiB` *(93.7k/396k)* | `8.92 MiB` *(30 Juz)* | — | **`24.63 MiB`** | **-28.7% vs v2** (`34.52 MB`), `76.4%` atom dedup |
+| `mushaf/kfqpc_v4` (604p COLR `MJUZ`) | `25.87 MiB` *(180.3k/691.8k)* | `8.30 MiB` *(30 Juz)* | `0.71 MiB` spans | **`34.89 MiB`** | **-73.2% vs v1** (`130.27 MB`), **-44.5% vs v2** (`62.91 MB`) |
+| `mushaf/kfqpc_v1` (604p `MJUZ`) | `40.32 MiB` *(487.7k/622.8k)* | `6.86 MiB` *(30 Juz)* | — | **`47.20 MiB`** | **-42.3% vs v1** (`81.75 MB`), **-18.3% vs v2** (`57.75 MB`) |
+
+### Headless Chromium 60-Frame Render Telemetry (`benchmarks.json`, SwiftShader WebGL2 + Cached2D)
+
+Measured across `60` consecutive frames per surface inside `midad-workbench` (`MidadSceneBuffer` zero-GC typed arenas, direct numeric `Path2D` replay without SVG strings, and compact per-page WebGL2 Slug v3 instanced drawing):
+
+| Surface | Backend | Instances | Cold Decode / Layout / Paint | 60f Median | 60f Min | 60f p99 |
+|---|---|---|---|---|---|---|
+| `ayah/dk_madina_v2` (1:1–7) | `WebGL2 Slug v3` | `461` atoms (`1` draw call) | `257.4 / 4.1 / 95.9 ms` | **`0.7 ms`** | `0.4 ms` | `8.4 ms` |
+| `mushaf/kfqpc_v4` p3 (COLR) | `WebGL2 Slug v3` | `1,174` atoms (`1` draw call) | `2846.3 / 4.9 / 71.3 ms` | **`1.5 ms`** | `1.3 ms` | `6.4 ms` |
+| `mushaf/madani_1441` p42 | `WebGL2 Slug v3` | `1,110` atoms (`1` draw call) | `1801.4 / 5.1 / 70.5 ms` | **`2.1 ms`** | `1.7 ms` | `9.0 ms` |
+| `mushaf/dk_madina_v2` p42 | `Cached2D v3 (HIT)` | `1,351` glyphs (`1,582` atoms) | `625.1 / 6.7 / 59.4 ms` | **`1.5 ms`** | `1.0 ms` | `8.3 ms` |
+| `mushaf/madani_1441` p42 | `Cached2D v3 (HIT)` | `1,062` glyphs (`1,110` atoms) | `1632.1 / 7.2 / 49.8 ms` | **`1.8 ms`** | `1.5 ms` | `11.5 ms` |

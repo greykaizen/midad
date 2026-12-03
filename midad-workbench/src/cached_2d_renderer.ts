@@ -8,6 +8,38 @@ export interface ScenePathResolver {
   (sourceKind: number, glyphIdx: number, cutPieceIdx: number, clusterLetters: number): Path2D;
 }
 
+/**
+ * Direct zero-string path builder from numeric MIDAD path ops/coords (`0=M, 1=L, 2=Q, 3=C, 4=Z`).
+ */
+export function buildPath2DFromOpsCoords(ops: Int8Array, coords: Float32Array): Path2D {
+  const p = new Path2D();
+  let c = 0;
+  for (let i = 0; i < ops.length; i++) {
+    switch (ops[i]) {
+      case 0:
+        p.moveTo(coords[c], coords[c + 1]);
+        c += 2;
+        break;
+      case 1:
+        p.lineTo(coords[c], coords[c + 1]);
+        c += 2;
+        break;
+      case 2:
+        p.quadraticCurveTo(coords[c], coords[c + 1], coords[c + 2], coords[c + 3]);
+        c += 4;
+        break;
+      case 3:
+        p.bezierCurveTo(coords[c], coords[c + 1], coords[c + 2], coords[c + 3], coords[c + 4], coords[c + 5]);
+        c += 6;
+        break;
+      case 4:
+        p.closePath();
+        break;
+    }
+  }
+  return p;
+}
+
 export class Cached2DRenderer {
   private staticLayer: OffscreenCanvas | null = null;
   private lastStaticKey = "";

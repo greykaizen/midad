@@ -42,6 +42,8 @@ const CASES: ShotCase[] = [
   { name: "28_v2_bare_rasm_noor_e_huda", query: "mode=ayah&font=noor_e_huda&surah=112&startAyah=1&endAyah=4&theme=sepia&harakat=0.0&width=600&scale=1.25" },
   { name: "29_v2_pdms_saleem_kursi", query: "mode=ayah&font=pdms_saleem&surah=2&startAyah=255&endAyah=255&theme=paper&tajweed=1&ruled=1&width=640&scale=1.2" },
   { name: "30_v2_indopak_13_dk_p1", query: "mode=mushaf&edition=indopak_13_dk&page=1&layout=FITTED&theme=paper&ruled=1&width=640" },
+  { name: "31_v3_webgl2_slug_kfqpc_v4_p3", query: "mode=mushaf&backend=slug&edition=kfqpc_v4&page=3&layout=FITTED&theme=paper&tajweed=1&width=620" },
+  { name: "32_v3_webgl2_slug_madani_1441_p42", query: "mode=mushaf&backend=slug&edition=madani_1441&page=42&layout=FITTED&theme=paper&tajweed=1&width=640" },
 ];
 
 class CdpClient {
@@ -156,12 +158,15 @@ async function main() {
     mobile: false,
   });
 
+  const telemetryLog: Record<string, any> = {};
+  const benchLog: Record<string, any> = {};
+
   try {
     for (const c of CASES) {
       await cdp.evalJs("window.__midadReady = false");
       await cdp.call("Page.navigate", { url: `http://127.0.0.1:${port}/?${c.query}` });
       let ready = false;
-      for (let t = 0; t < 60; t++) {
+      for (let t = 0; t < 80; t++) {
         await Bun.sleep(100);
         ready = Boolean(await cdp.evalJs("Boolean(window.__midadReady)"));
         if (ready) break;
@@ -172,6 +177,9 @@ async function main() {
       const rect = await cdp.evalJs(
         "(() => { const r = document.getElementById('midadCanvas').getBoundingClientRect(); return {x: r.left, y: r.top, w: r.width, h: r.height}; })()"
       );
+      const tel = await cdp.evalJs("window.__midadTelemetry ?? null");
+      telemetryLog[c.name] = tel;
+
       const fullShot = c.name === "01_mushaf_dk_madina_v2_p1_paper";
       const shot = await cdp.call(
         "Page.captureScreenshot",
@@ -196,9 +204,15 @@ async function main() {
         if (!String(slugTelemetry).includes("WebGL2 Slug")) {
           throw new Error(`Expected WebGL2 Slug active on ${c.name}, got ${slugTelemetry}`);
         }
+        benchLog[c.name] = await cdp.evalJs("window.runMidadBench60()");
+      } else if (c.name === "02_mushaf_dk_madina_v2_p42_kursi" || c.name === "14_mushaf_madani_1441_p42") {
+        benchLog[c.name] = await cdp.evalJs("window.runMidadBench60()");
       }
-      console.log(`Captured ${c.name}.png (${Math.round(rect.w)}x${Math.round(rect.h)})`);
+      console.log(`Captured ${c.name}.png (${Math.round(rect.w)}x${Math.round(rect.h)}) dec=${tel?.decodeMs ?? "?"}ms lay=${tel?.layoutMs ?? "?"}ms paint=${tel?.paintMs ?? "?"}ms`);
     }
+
+    writeFileSync(resolve(SHOTS_DIR, "benchmarks.json"), JSON.stringify({ telemetry: telemetryLog, bench60: benchLog }, null, 2));
+    console.log("Bench60 summary:", JSON.stringify(benchLog));
 
     if (cdp.errors.length > 0) {
       throw new Error(`Browser console/runtime errors:\n${cdp.errors.join("\n")}`);

@@ -25,14 +25,14 @@ object MidadSlugScene {
         scene: MidadLayoutEngine.RenderScene,
         primaryTable: MidadGlyphTable,
     ): List<AtomDrawInstance> {
-        if (primaryTable.atoms.isEmpty()) return emptyList()
+        if (primaryTable.atoms.isEmpty() && primaryTable.sharedAtoms.isEmpty()) return emptyList()
         val out = ArrayList<AtomDrawInstance>(scene.glyphs.size * 2)
         for (gd in scene.glyphs) {
             if (gd.sourceKind != 0 || gd.alpha <= 0.005f || gd.cutPieceIdx >= 0) continue
             val glyph = primaryTable.glyphs.getOrNull(gd.glyphIdx) ?: continue
             if (glyph.atomRefs.isEmpty()) continue
             for (ref in glyph.atomRefs) {
-                val atom = primaryTable.atoms.getOrNull(ref.atomIdx) ?: continue
+                val atom = primaryTable.resolveAtom(ref.atomIdx, ref.isShared) ?: continue
                 val aw = (atom.path.maxX - atom.path.minX).coerceAtLeast(1e-3f)
                 val ah = (atom.path.maxY - atom.path.minY).coerceAtLeast(1e-3f)
                 out.add(
@@ -43,8 +43,8 @@ object MidadSlugScene {
                         y = gd.y + ref.offsetY * gd.scale,
                         width = aw,
                         height = ah,
-                        scaleX = gd.scaleX,
-                        scaleY = gd.scale,
+                        scaleX = gd.scaleX * ref.scaleX,
+                        scaleY = gd.scale * ref.scaleY,
                         colorHex = gd.colorHex,
                         alpha = gd.alpha,
                         progress = gd.progress,

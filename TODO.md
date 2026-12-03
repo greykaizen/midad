@@ -29,6 +29,10 @@
   - Implemented `MAG2`/`MAR2`/`MAP2`/`MST1`/`QVO2`/`MRM1`/`MAT1`/`SLG1` + `Zstd-19` across `midad-compile`, `midad-core` KMP (`jvm` + `js`), and `midad-workbench`.
   - Compiled full corpus (`24` Ayah packs / `23.50 MB`, `15` Mushaf editions / `192.57 MB` including full 604p `madani_1441`, `kfqpc_v1`, `kfqpc_v4`, 847p `indopak_13_dk`, and 4 KFGQPC Riwayah Mushafs, plus `chrome.qvo2` 114 Surah calligraphy banners & `study.mrm1` + `12` reciters).
   - Verified KMP `jvmTest` + `jsProductionLibraryCompileSync`, WebGL2 Slug + `30` Chromium visual checks (`0` browser errors), and `G1`–`G9` quality gates (`<= 0.35 UPM` Hausdorff & Euler/dot topological parity).
+- [x] **M5.5 · MIDAD v3 Extreme Compression & Zero-GC High-Speed Runtime**
+  - Implemented `curve_refit.py` (corner-preserving quadratic Bézier refitter), `atom_clusterer.py` (Vector-JBIG2 `MasterAtomPool` with quantized affine instancing), `v3_codec.py` + `v3_packer.py` (`MAG3` / `MAR3` / `MAP3` / `MST2` / `MJUZ` + `Zstd-22`), cutting the entire corpus from `222.48 MB → 164.80 MiB` (`kfqpc_v4`: `130.27 MB → 34.89 MiB` / `-73.2%`, `ayah`: `23.50 MB → 17.91 MiB`).
+  - Built zero-GC primitive `MidadSceneBuffer` & runtime `MidadSlugBuilder` (`midad-core`) + universal per-page compact WebGL2 Slug v3 & direct numeric `Path2D` rendering (`midad-workbench`).
+  - Verified `7/7` pytest gates (`G1`–`G9` + `kfqpc_v1` `MasterAtomPool` Euler parity), Gradle JVM+JS suites, and `32/32` Chromium visual checks + 60-frame benchmarks (`0.7–2.1ms` median frame time, `0` browser errors).
 - [ ] **M6 · Family Integration (`khushu-engine` → `khushu-orchestrator` → `Khushu-new`)**
   - Import `midad-core` JVM artifact into `khushu-engine`.
   - Add MIDAD pack plans & endpoints in `khushu-orchestrator` + `QuranSettingsDto` updates in `khushu-engine:store`.

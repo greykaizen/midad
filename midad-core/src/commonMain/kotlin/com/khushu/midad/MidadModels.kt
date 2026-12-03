@@ -112,6 +112,8 @@ data class MidadAtomRef(
     val offsetX: Float,
     val offsetY: Float,
     val isShared: Boolean = false,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
 )
 
 class MidadSclxDeltas(
@@ -122,25 +124,44 @@ class MidadSclxDeltas(
     val points200Delta: FloatArray,
 )
 
-data class MidadGlyph(
+class MidadGlyph(
     val nativeGid: Int,
     val variantTag: Int,
-    val path: MidadPathData,
+    initialPath: MidadPathData? = null,
     val atomRefs: List<MidadAtomRef> = emptyList(),
     val sclxDeltas: MidadSclxDeltas? = null,
+    val minX: Float = initialPath?.minX ?: 0f,
+    val minY: Float = initialPath?.minY ?: 0f,
+    val maxX: Float = initialPath?.maxX ?: 0f,
+    val maxY: Float = initialPath?.maxY ?: 0f,
+    private val lazyPathBuilder: (() -> MidadPathData)? = null,
 ) {
+    private var cachedPath: MidadPathData? = initialPath
+
+    val path: MidadPathData
+        get() {
+            val c = cachedPath
+            if (c != null) return c
+            val built = lazyPathBuilder?.invoke() ?: MidadPathData(ByteArray(0), FloatArray(0), minX, minY, maxX, maxY)
+            cachedPath = built
+            return built
+        }
+
+    fun hasMaterializedPath(): Boolean = cachedPath != null
+
     fun interpolatePath(sclx: Float): MidadPathData {
-        val sd = sclxDeltas ?: return path
+        val base = path
+        val sd = sclxDeltas ?: return base
         val clamped = sclx.coerceIn(50f, 200f)
-        if (kotlin.math.abs(clamped - 100f) < 0.05f) return path
+        if (kotlin.math.abs(clamped - 100f) < 0.05f) return base
         val deltas = if (clamped < 100f) sd.points50Delta else sd.points200Delta
         val t = if (clamped < 100f) (100f - clamped) / 50f else (clamped - 100f) / 100f
-        if (deltas.size != path.coords.size) return path
-        val out = FloatArray(path.coords.size)
+        if (deltas.size != base.coords.size) return base
+        val out = FloatArray(base.coords.size)
         for (i in out.indices) {
-            out[i] = path.coords[i] + deltas[i] * t
+            out[i] = base.coords[i] + deltas[i] * t
         }
-        return MidadPathData(path.ops, out, path.minX, path.minY, path.maxX, path.maxY)
+        return MidadPathData(base.ops, out, base.minX, base.minY, base.maxX, base.maxY)
     }
 }
 
@@ -153,7 +174,11 @@ class MidadGlyphTable(
     /** Keyed by `(glyphIdx.toLong() shl 8) or (pieceCount.toLong() and 0xFFL)` -> RTL sub-letter paths. */
     val cutLigatures: Map<Long, List<MidadPathData>>,
     val atoms: List<MidadAtom> = emptyList(),
+    val sharedAtoms: List<MidadAtom> = emptyList(),
 ) {
+    fun resolveAtom(atomIdx: Int, isShared: Boolean): MidadAtom? =
+        if (isShared && sharedAtoms.isNotEmpty()) sharedAtoms.getOrNull(atomIdx) else atoms.getOrNull(atomIdx)
+
     fun cutPieces(glyphIdx: Int, letterCount: Int): List<MidadPathData>? =
         cutLigatures[cutKey(glyphIdx, letterCount)]
 
@@ -162,6 +187,31 @@ class MidadGlyphTable(
             (glyphIdx.toLong() shl 8) or (pieceCount.toLong() and 0xFFL)
     }
 }
+
+data class MidadSkeletonToken(
+    val stringIdx: Int,
+    val tokenType: MidadTokenType,
+    val waqfCode: Int,
+)
+
+data class MidadSkeletonAyah(
+    val surah: Int,
+    val ayah: Int,
+    val tokens: List<MidadSkeletonToken>,
+)
+
+class MidadScriptTable(
+    val scriptCode: String,
+    val textSha256: String,
+    val strings: List<String>,
+    val skeleton: List<MidadSkeletonAyah>? = null,
+)
+
+class MidadJuzArchive(
+    val juzNo: Int,
+    /** Map from 1-based Mushaf page number to `(mapBytes, magBytes)`. */
+    val pages: Map<Int, Pair<ByteArray, ByteArray>>,
+)
 
 data class MidadGlyphStep(
     val glyphIdx: Int,

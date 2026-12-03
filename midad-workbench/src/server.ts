@@ -21,11 +21,13 @@ const MIME_MAP: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".midad": "application/octet-stream",
   ".mpage": "application/octet-stream",
+  ".mst1": "application/octet-stream",
+  ".mst2": "application/octet-stream",
+  ".mjuz": "application/octet-stream",
   ".qvp": "application/octet-stream",
   ".qvo2": "application/octet-stream",
   ".mat1": "application/octet-stream",
   ".mrm1": "application/octet-stream",
-  ".mst1": "application/octet-stream",
   ".slg1": "application/octet-stream",
 };
 
