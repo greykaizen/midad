@@ -1,14 +1,41 @@
 import { decompress as fzstdDecompress } from "fzstd";
+import {
+  init as zstdWasmInit,
+  decompress as zstdWasmDecompress,
+  createDCtx,
+  decompressUsingDict as zstdWasmDecompressDict,
+} from "@bokuweb/zstd-wasm";
 import { MidadJsBridge } from "/midad-js/midad-midad-core.mjs";
 import { Cached2DRenderer, buildPath2DFromOpsCoords } from "./cached_2d_renderer";
-import { WebGL2SlugRenderer } from "./slug_renderer";
+import { WebGL2SlugRenderer, CameraTransform } from "./slug_renderer";
 
 const bridge = MidadJsBridge.getInstance();
-bridge.registerZstdDecoder((bytes: Int8Array) => {
-  const u8 = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const out = fzstdDecompress(u8);
+let zstdMode = "fzstd";
+let zstdDctx = 0;
+
+function toU8(bytes: Int8Array): Uint8Array {
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+function toI8(out: Uint8Array): Int8Array {
   return new Int8Array(out.buffer, out.byteOffset, out.byteLength);
-});
+}
+
+// Register synchronous fzstd fallback immediately, then upgrade to zstd-wasm inside init()
+bridge.registerZstdDecoder((bytes: Int8Array) => toI8(fzstdDecompress(toU8(bytes))));
+
+async function initZstdRuntime() {
+  try {
+    await zstdWasmInit("/zstd.wasm");
+    zstdDctx = createDCtx();
+    bridge.registerZstdDecoder((bytes: Int8Array) => toI8(zstdWasmDecompress(toU8(bytes))));
+    bridge.registerZstdDictDecoder((bytes: Int8Array, dict: Int8Array) =>
+      toI8(zstdWasmDecompressDict(zstdDctx, toU8(bytes), toU8(dict)))
+    );
+    zstdMode = "zstd-wasm";
+  } catch (e) {
+    console.warn("zstd-wasm init fallback -> fzstd", e);
+  }
+}
 
 interface CatalogMeta {
   ayah: Array<{ fontId: string; displayName: string; tradition: string; scriptCode: string; supportsTajweed: boolean; sharedGlyphsMushaf?: string; pagedGlyphs?: boolean }>;
@@ -58,6 +85,7 @@ const masCache = new Map<string, any>();
 const pageCache = new Map<string, any>();
 const slgCache = new Map<string, any>();
 const matCache = new Map<string, any>();
+const zdictCache = new Map<string, Int8Array | null>();
 const path2dCache = new Map<string, Path2D>();
 const sharedArena = bridge.createArena();
 
@@ -66,6 +94,8 @@ let ornamentsHandle: any = null;
 let ornamentsTableHandle: any = null;
 let chromeHandle: any = null;
 let studyHandle: any = null;
+let searchHandle: any = null;
+let wbwHandle: any = null;
 let waqfGlossary: Record<number, { symbol: string; name: string; rule: string }> = {};
 
 const cached2D = new Cached2DRenderer();
@@ -98,12 +128,18 @@ const state = {
   loupeEnabled: false,
   hifzMask: "NONE",
   hifzPacerCutoff: -1,
+  hideAyahMarkers: false,
+  activeQvlLetterIdx: -1,
   compareRiwayah: "",
   reciter: "al_afasy",
   activeAudioMs: -1,
   activeRootStr: "",
+  searchQuery: "",
   activeWord: { surah: 0, ayah: 0, wordPos: 0 },
   revealedWordKeys: new Set<number>(),
+  searchHighlightWords: new Set<number>(),
+  hifzFeedbackWords: new Map<number, number>(),
+  camera: { panX: 0, panY: 0, zoom: 1 } as CameraTransform,
   audioPlaying: false,
   audioRafId: 0,
   audioOriginPerf: 0,
@@ -114,6 +150,7 @@ const state = {
 let lastScene: any = null;
 let lastPrimaryTableKey = "";
 let lastPrimaryTable: any = null;
+let lastSlugPackKey = "";
 
 async function fetchBytes(url: string): Promise<Int8Array> {
   const cached = binCache.get(url);
@@ -160,12 +197,25 @@ async function getMar(key: string, url: string, scriptCode = "") {
   return h;
 }
 
-async function getJuzArchive(editionId: string, juzNo: number) {
+async function getZdict(editionId: string): Promise<Int8Array | null> {
+  if (zdictCache.has(editionId)) return zdictCache.get(editionId) ?? null;
+  try {
+    const z = await fetchBytes(`/packs/mushaf/${editionId}/atoms.zdict`);
+    zdictCache.set(editionId, z);
+    return z;
+  } catch {
+    zdictCache.set(editionId, null);
+    return null;
+  }
+}
+
+async function getJuzArchive(editionId: string, juzNo: number, zdict: Int8Array | null = null) {
   const key = `${editionId}:juz${juzNo}`;
   let h = juzCache.get(key);
   if (!h) {
     const pad = String(juzNo).padStart(2, "0");
-    h = bridge.decodeMjuz(await fetchBytes(`/packs/mushaf/${editionId}/juz/juz${pad}.mjuz`));
+    const raw = await fetchBytes(`/packs/mushaf/${editionId}/juz/juz${pad}.mjuz`);
+    h = zdict ? bridge.decodeMjuzV4(raw, zdict) : bridge.decodeMjuz(raw);
     if (juzCache.size >= 6) {
       const oldest = juzCache.keys().next().value;
       if (oldest) juzCache.delete(oldest);
@@ -175,15 +225,26 @@ async function getJuzArchive(editionId: string, juzNo: number) {
   return h;
 }
 
-async function loadJuz30PageBundle(editionId: string, page: number, runsHandle: any) {
-  const masterKey = `mushaf:${editionId}:master`;
-  const masterTable = await getMag(masterKey, `/packs/mushaf/${editionId}/master_atoms.midad`, null);
+async function loadJuz30PageBundle(editionId: string, page: number, runsHandle: any, chunkMode = "juz30") {
+  const isV4 = chunkMode === "juz30_tiered";
+  const zdict = isV4 ? await getZdict(editionId) : null;
+  const masterKey = isV4 ? `mushaf:${editionId}:core` : `mushaf:${editionId}:master`;
+  let masterTable = magCache.get(masterKey);
+  if (!masterTable) {
+    if (isV4) {
+      const coreBytes = await fetchBytes(`/packs/mushaf/${editionId}/core_masters.midad`);
+      masterTable = bridge.decodeMag4(coreBytes, null, zdict);
+      magCache.set(masterKey, masterTable);
+    } else {
+      masterTable = await getMag(masterKey, `/packs/mushaf/${editionId}/master_atoms.midad`, null);
+    }
+  }
   const est = Math.max(1, Math.min(30, 1 + Math.floor((page - 1) / 20)));
   const candidates = [est, est - 1, est + 1, est + 2, est - 2].filter((j) => j >= 1 && j <= 30);
   let archive: any = null;
   for (const j of candidates) {
     try {
-      const cand = await getJuzArchive(editionId, j);
+      const cand = await getJuzArchive(editionId, j, zdict);
       if (cand.hasPage(page)) {
         archive = cand;
         break;
@@ -192,7 +253,7 @@ async function loadJuz30PageBundle(editionId: string, page: number, runsHandle: 
   }
   if (!archive) {
     for (let j = 1; j <= 30; j++) {
-      const cand = await getJuzArchive(editionId, j);
+      const cand = await getJuzArchive(editionId, j, zdict);
       if (cand.hasPage(page)) {
         archive = cand;
         break;
@@ -201,7 +262,7 @@ async function loadJuz30PageBundle(editionId: string, page: number, runsHandle: 
   }
   if (!archive) throw new Error(`Page ${page} not found in any MJUZ chunk for ${editionId}`);
   const pageHandle = archive.decodePageMap(page, runsHandle);
-  const pageMag = archive.decodePageMag(page, masterTable);
+  const pageMag = archive.decodePageMag(page, masterTable, zdict);
   return { pageHandle, pageMag, masterTable, masterKey };
 }
 
@@ -280,7 +341,7 @@ function getPath2D(primaryKey: string, primaryTable: any, sourceKind: number, gl
   return p2d;
 }
 
-function paintCanvasDirect(scene: any, primaryKey: string, primaryTable: any, skipAtomGlyphs = false) {
+function paintCanvasDirect(scene: any, primaryKey: string, primaryTable: any, skipAtomGlyphs = false, overlayOnly = false) {
   const canvas = document.getElementById("midadCanvas") as HTMLCanvasElement;
   const dpr = window.devicePixelRatio || 1;
   const w = Math.ceil(scene.width);
@@ -292,38 +353,46 @@ function paintCanvasDirect(scene: any, primaryKey: string, primaryTable: any, sk
 
   const ctx = canvas.getContext("2d")!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = scene.backgroundHex;
-  ctx.fillRect(0, 0, w, h);
+  if (overlayOnly) {
+    ctx.clearRect(0, 0, w, h);
+    ctx.translate(state.camera.panX, state.camera.panY);
+    ctx.scale(state.camera.zoom, state.camera.zoom);
+  } else {
+    ctx.fillStyle = scene.backgroundHex;
+    ctx.fillRect(0, 0, w, h);
+  }
 
-  if (state.loupeEnabled) {
+  if (!overlayOnly && state.loupeEnabled) {
     ctx.fillStyle = "rgba(120, 95, 50, 0.035)";
     for (let gy = 0; gy < h; gy += 6) {
       for (let gx = (gy % 12 === 0 ? 0 : 3); gx < w; gx += 12) ctx.fillRect(gx, gy, 1.5, 1.5);
     }
   }
 
-  const rCoords = scene.ruleCoords;
-  const rCols = scene.ruleColors;
-  for (let i = 0; i < scene.ruleCount; i++) {
-    const o = i * 5;
-    ctx.strokeStyle = rCols[i];
-    ctx.lineWidth = rCoords[o + 4];
-    ctx.beginPath();
-    ctx.moveTo(rCoords[o], rCoords[o + 1]);
-    ctx.lineTo(rCoords[o + 2], rCoords[o + 3]);
-    ctx.stroke();
-  }
+  if (!overlayOnly) {
+    const rCoords = scene.ruleCoords;
+    const rCols = scene.ruleColors;
+    for (let i = 0; i < scene.ruleCount; i++) {
+      const o = i * 5;
+      ctx.strokeStyle = rCols[i];
+      ctx.lineWidth = rCoords[o + 4];
+      ctx.beginPath();
+      ctx.moveTo(rCoords[o], rCoords[o + 1]);
+      ctx.lineTo(rCoords[o + 2], rCoords[o + 3]);
+      ctx.stroke();
+    }
 
-  const rectCoords = scene.rectCoords;
-  const rectColors = scene.rectColors;
-  for (let i = 0; i < scene.rectCount; i++) {
-    const o = i * 5;
-    ctx.fillStyle = rectColors[i];
-    const rw = rectCoords[o + 2];
-    const rh = rectCoords[o + 3];
-    ctx.beginPath();
-    ctx.roundRect(rectCoords[o], rectCoords[o + 1], rw, rh, Math.min(rectCoords[o + 4], rw * 0.5, rh * 0.5));
-    ctx.fill();
+    const rectCoords = scene.rectCoords;
+    const rectColors = scene.rectColors;
+    for (let i = 0; i < scene.rectCount; i++) {
+      const o = i * 5;
+      ctx.fillStyle = rectColors[i];
+      const rw = rectCoords[o + 2];
+      const rh = rectCoords[o + 3];
+      ctx.beginPath();
+      ctx.roundRect(rectCoords[o], rectCoords[o + 1], rw, rh, Math.min(rectCoords[o + 4], rw * 0.5, rh * 0.5));
+      ctx.fill();
+    }
   }
 
   const kinds = scene.glyphSourceKinds;
@@ -400,15 +469,16 @@ async function renderCurrent() {
 
     let pageHandle: any;
     let leftPageHandle: any = null;
-    if (meta?.chunkMode === "juz30") {
-      const bundle = await loadJuz30PageBundle(state.edition, state.page, runsHandle);
+    const isTieredJuz = meta?.chunkMode === "juz30" || meta?.chunkMode === "juz30_tiered";
+    if (isTieredJuz) {
+      const bundle = await loadJuz30PageBundle(state.edition, state.page, runsHandle, meta?.chunkMode);
       primaryKey = `mushaf:${state.edition}:p${pad}`;
       primaryTable = bundle.pageMag;
-      slugSourceTable = bundle.masterTable;
+      slugSourceTable = meta?.chunkMode === "juz30_tiered" ? bundle.pageMag : bundle.masterTable;
       slgPackDir = bundle.masterKey;
       pageHandle = bundle.pageHandle;
       if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
-        const lBundle = await loadJuz30PageBundle(state.edition, state.page + 1, runsHandle);
+        const lBundle = await loadJuz30PageBundle(state.edition, state.page + 1, runsHandle, meta?.chunkMode);
         leftPageHandle = lBundle.pageHandle;
       }
     } else {
@@ -426,8 +496,11 @@ async function renderCurrent() {
     }
     const tajHandle = meta?.supportsTajweed ? await getMas(`/packs/mushaf/${state.edition}/spans.midad`) : null;
     tDecodeEnd = performance.now();
+    const searchHlArr = Float64Array.from(state.searchHighlightWords);
+    const fbKeys = Float64Array.from(state.hifzFeedbackWords.keys());
+    const fbCodes = Int32Array.from(state.hifzFeedbackWords.values());
 
-    scene = bridge.layoutMushafPageV2(
+    scene = bridge.layoutMushafPageV4(
       pageHandle,
       leftPageHandle,
       primaryTable,
@@ -445,6 +518,8 @@ async function renderCurrent() {
       state.harakatOpacity,
       state.twoToneHarakat,
       state.hifzMask,
+      state.hideAyahMarkers,
+      state.activeQvlLetterIdx,
       state.activeWord.surah,
       state.activeWord.ayah,
       state.activeWord.wordPos,
@@ -455,7 +530,10 @@ async function renderCurrent() {
       state.ruledLines,
       true,
       revealedArr,
-      mutArr
+      mutArr,
+      searchHlArr,
+      fbKeys,
+      fbCodes
     );
   } else if (state.surface === "ayah") {
     const meta = catalog.ayah.find((a) => a.fontId === state.fontId);
@@ -544,14 +622,17 @@ async function renderCurrent() {
   let gpuLabel = "-";
 
   if (state.backend === "slug" && slugSourceTable && (slugSourceTable.effectiveAtomCount > 0 || slgPackDir)) {
-    const useCompactPerPage = primaryTable && primaryTable.atomCount === 0 && primaryTable.sharedAtomCount > 0;
+    const useCompactPerPage = primaryTable && (
+      (primaryTable.atomCount === 0 && primaryTable.sharedAtomCount > 0) ||
+      Boolean(slgPackDir?.endsWith(":core"))
+    );
     const slgKey = useCompactPerPage ? primaryKey : (slgPackDir ?? primaryKey);
     let slgHandle = slgCache.get(slgKey);
     if (!slgHandle) {
       if (useCompactPerPage) {
         slgHandle = bridge.buildCompactSlugForPage(primaryTable);
       } else {
-        if (slgPackDir && !slgPackDir.includes(":master")) {
+        if (slgPackDir && !slgPackDir.includes(":master") && !slgPackDir.includes(":core")) {
           slgHandle = await getSlg1(slgPackDir);
         }
         if (!slgHandle && slugSourceTable.effectiveAtomCount > 0) {
@@ -572,7 +653,7 @@ async function renderCurrent() {
         slugRenderer.uploadSlugPack(slgKey, slgHandle);
         scene.fillArena(sharedArena);
         slgHandle.remapArenaIds(sharedArena);
-        paintCanvasDirect(scene, primaryKey, primaryTable, true);
+        paintCanvasDirect(scene, primaryKey, primaryTable, true, true);
         slugCanvas.style.display = "block";
         const stats = slugRenderer.renderArena(
           slgKey,
@@ -581,10 +662,12 @@ async function renderCurrent() {
           window.devicePixelRatio || 1,
           sharedArena,
           state.stemWeight,
-          state.loupeEnabled ? 1.0 : 0.0
+          state.loupeEnabled ? 1.0 : 0.0,
+          state.camera
         );
-        usedBackend = `WebGL2 Slug v3 (${stats.renderedAtoms} atoms)`;
+        usedBackend = `WebGL2 Slug v4 Unified (${stats.renderedAtoms} atoms, ${stats.sdfCount} SDF, ${zstdMode})`;
         gpuLabel = `${stats.uploadMs.toFixed(2)}/${stats.drawMs.toFixed(2)}ms`;
+        lastSlugPackKey = slgKey;
       } catch (e) {
         console.warn("WebGL2 Slug fallback -> Cached2D", e);
         slugCanvas.style.display = "none";
@@ -682,6 +765,41 @@ async function runBench60Frames(): Promise<{ medianMs: number; p99Ms: number; mi
 }
 (window as any).runMidadBench60 = runBench60Frames;
 
+function runZoom60Frames(): { medianMs: number; p99Ms: number; frames: number } {
+  if (!slugRenderer || !lastScene || !lastSlugPackKey) return { medianMs: 0, p99Ms: 0, frames: 0 };
+  const times: number[] = [];
+  const dpr = window.devicePixelRatio || 1;
+  for (let f = 0; f < 60; f++) {
+    const z = 1.0 + (f / 60) * 0.5;
+    const ms = slugRenderer.renderCameraOnly(
+      lastSlugPackKey,
+      lastScene.width,
+      lastScene.height,
+      dpr,
+      state.stemWeight,
+      state.loupeEnabled ? 1.0 : 0.0,
+      { panX: -f * 0.8, panY: -f * 0.8, zoom: z }
+    );
+    times.push(ms);
+  }
+  slugRenderer.renderCameraOnly(
+    lastSlugPackKey,
+    lastScene.width,
+    lastScene.height,
+    dpr,
+    state.stemWeight,
+    state.loupeEnabled ? 1.0 : 0.0,
+    state.camera
+  );
+  const sorted = [...times].sort((a, b) => a - b);
+  return {
+    frames: 60,
+    medianMs: Number(sorted[Math.floor(sorted.length / 2)].toFixed(3)),
+    p99Ms: Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))].toFixed(3)),
+  };
+}
+(window as any).runMidadZoom60 = runZoom60Frames;
+
 function populateEditionDropdown() {
   const sel = document.getElementById("editionSelect") as HTMLSelectElement;
   sel.innerHTML = "";
@@ -738,6 +856,18 @@ function applyUrlParams() {
   if (p.has("harakat")) state.harakatOpacity = Number(p.get("harakat"));
   if (p.has("ruled")) state.ruledLines = p.get("ruled") === "1";
   if (p.has("mutashabihat")) state.mutashabihat = p.get("mutashabihat") === "1";
+  if (p.has("hideAyah")) state.hideAyahMarkers = p.get("hideAyah") === "1";
+  if (p.has("qvlLetter")) state.activeQvlLetterIdx = Number(p.get("qvlLetter"));
+  if (p.has("search")) state.searchQuery = p.get("search")!;
+  if (p.has("zoom")) state.camera = { panX: -20, panY: -20, zoom: Number(p.get("zoom")) };
+  if (p.has("hifzHeatmap") && p.get("hifzHeatmap") === "1") {
+    // Demo Tarteel Hifz accuracy feedback on Al-Fatiha 1:1 words (correct, warning, mistake)
+    const packKey = (s: number, a: number, w: number) => s * 4294967296 + a * 65536 + w;
+    state.hifzFeedbackWords.set(packKey(1, 1, 1), 1);
+    state.hifzFeedbackWords.set(packKey(1, 1, 2), 1);
+    state.hifzFeedbackWords.set(packKey(1, 1, 3), 2);
+    state.hifzFeedbackWords.set(packKey(1, 1, 4), 3);
+  }
   if (p.has("hifz")) state.hifzMask = p.get("hifz")!;
   if (p.has("riwayah")) state.compareRiwayah = p.get("riwayah")!;
   if (p.has("audioMs")) state.activeAudioMs = Number(p.get("audioMs"));
@@ -747,7 +877,30 @@ function applyUrlParams() {
   }
 }
 
+async function getSearchIndex() {
+  if (!searchHandle) {
+    try {
+      searchHandle = bridge.decodeMatx(await fetchBytes("/packs/study/search.matx"));
+    } catch {
+      searchHandle = null;
+    }
+  }
+  return searchHandle;
+}
+
+async function getWbwPack() {
+  if (!wbwHandle) {
+    try {
+      wbwHandle = bridge.decodeMwbw(await fetchBytes("/packs/study/wbw_en.mwbw"));
+    } catch {
+      wbwHandle = null;
+    }
+  }
+  return wbwHandle;
+}
+
 async function init() {
+  await initZstdRuntime();
   const legend = document.getElementById("tajweedLegend")!;
   for (const item of TAJWEED_LEGEND) {
     const el = document.createElement("div");
@@ -1020,11 +1173,11 @@ async function init() {
   };
   mainCanvas.onmouseleave = () => { loupeCanvas.style.display = "none"; };
 
-  mainCanvas.onclick = (ev) => {
+  mainCanvas.onclick = async (ev) => {
     if (!lastScene) return;
     const rect = mainCanvas.getBoundingClientRect();
-    const x = ev.clientX - rect.left;
-    const y = ev.clientY - rect.top;
+    const x = (ev.clientX - rect.left - state.camera.panX) / state.camera.zoom;
+    const y = (ev.clientY - rect.top - state.camera.panY) / state.camera.zoom;
     const raw = lastScene.hitTestJson(x, y);
     const subRaw = lastScene.subLetterHitTestJson ? lastScene.subLetterHitTestJson(x, y) : null;
     const insp = document.getElementById("wordInspector")!;
@@ -1039,18 +1192,116 @@ async function init() {
       else state.revealedWordKeys.add(hit.wordKey);
     }
     state.activeWord = { surah: hit.surah, ayah: hit.ayah, wordPos: hit.wordPos };
+    if (sub && sub.glyphIdx >= 0 && state.edition === "madani_1441") {
+      state.activeQvlLetterIdx = sub.glyphIdx;
+    }
     state.activeRootStr = state.mutashabihat && hit.root ? hit.root : "";
     renderCurrent();
 
+    const wbw = await getWbwPack();
+    const wbwRaw = wbw && hit.wordPos > 0 ? wbw.wordGlossJson(hit.surah, hit.ayah, hit.wordPos) : null;
+    const wbwObj = wbwRaw ? JSON.parse(wbwRaw) : null;
+    const wbwHtml = wbwObj ? ` | <strong>WBW:</strong> "${wbwObj.gloss}" <em style="color:var(--muted)">(${wbwObj.translit})</em>` : "";
     const waqf = hit.waqfCode && waqfGlossary[hit.waqfCode] ? ` | <strong style="color:#f59e0b">Waqf ${waqfGlossary[hit.waqfCode].symbol}:</strong> ${waqfGlossary[hit.waqfCode].name}` : "";
     const rootInfo = hit.root ? ` | <strong>Root:</strong> <span dir="rtl">${hit.root}</span>` : "";
-    const makhrajInfo = sub ? ` | <strong>Slot #${sub.letterSlot + 1}</strong> (chars ${sub.charStart}..${sub.charEnd})` : "";
+    const makhrajInfo = sub ? ` | <strong>Letter/Slot #${sub.letterSlot + 1}</strong> (chars ${sub.charStart}..${sub.charEnd})` : "";
     const riwayahInfo = hit.riwayahDiff > 0 ? ` | <span style="color:#ef4444">Riwayah Variant</span>` : "";
     const tjHtml = hit.tajweed
       ? `<span style="color:${hit.tajweed.darkHex};font-weight:600">${hit.tajweed.name}</span> — ${hit.tajweed.description}`
       : `<span style="color:var(--muted)">No Tajweed rule</span>`;
-    insp.innerHTML = `<div><strong style="font-size:20px;margin-right:10px" dir="rtl">${hit.text}</strong> [${hit.surah}:${hit.ayah}:${hit.wordPos}] (${hit.tokenType})${makhrajInfo}${rootInfo}${waqf}${riwayahInfo}</div><div>${tjHtml}</div>`;
+    insp.innerHTML = `<div><strong style="font-size:20px;margin-right:10px" dir="rtl">${hit.text}</strong> [${hit.surah}:${hit.ayah}:${hit.wordPos}] (${hit.tokenType})${wbwHtml}${makhrajInfo}${rootInfo}${waqf}${riwayahInfo}</div><div>${tjHtml}</div>`;
   };
+
+  // GPU uCamera wheel zoom on canvas without CPU relayout
+  mainCanvas.addEventListener("wheel", (ev) => {
+    if (state.backend !== "slug" || !slugRenderer || !lastScene || !lastSlugPackKey) return;
+    ev.preventDefault();
+    const rect = mainCanvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    const nextZoom = Math.max(0.7, Math.min(4.0, state.camera.zoom * factor));
+    const ratio = nextZoom / state.camera.zoom;
+    state.camera.panX = mx - (mx - state.camera.panX) * ratio;
+    state.camera.panY = my - (my - state.camera.panY) * ratio;
+    state.camera.zoom = nextZoom;
+    slugRenderer.renderCameraOnly(
+      lastSlugPackKey, lastScene.width, lastScene.height, window.devicePixelRatio || 1,
+      state.stemWeight, state.loupeEnabled ? 1.0 : 0.0, state.camera
+    );
+  }, { passive: false });
+
+  const hideAyahChk = document.getElementById("hideAyahMarkersToggle") as HTMLInputElement | null;
+  if (hideAyahChk) {
+    hideAyahChk.checked = state.hideAyahMarkers;
+    hideAyahChk.onchange = () => { state.hideAyahMarkers = hideAyahChk.checked; renderCurrent(); };
+  }
+
+  const hifzHeatBtn = document.getElementById("hifzHeatmapBtn");
+  if (hifzHeatBtn) {
+    hifzHeatBtn.onclick = () => {
+      if (state.hifzFeedbackWords.size > 0) {
+        state.hifzFeedbackWords.clear();
+      } else {
+        const packKey = (s: number, a: number, w: number) => s * 4294967296 + a * 65536 + w;
+        state.hifzFeedbackWords.set(packKey(1, 1, 1), 1);
+        state.hifzFeedbackWords.set(packKey(1, 1, 2), 1);
+        state.hifzFeedbackWords.set(packKey(1, 1, 3), 2);
+        state.hifzFeedbackWords.set(packKey(1, 1, 4), 3);
+      }
+      renderCurrent();
+    };
+  }
+
+  const resetCamBtn = document.getElementById("resetCamBtn");
+  if (resetCamBtn) {
+    resetCamBtn.onclick = () => {
+      state.camera = { panX: 0, panY: 0, zoom: 1 };
+      renderCurrent();
+    };
+  }
+
+  const applySearch = async (q: string, jumpToFirst = false) => {
+    const resEl = document.getElementById("searchResults")!;
+    state.searchHighlightWords.clear();
+    if (!q.trim()) {
+      resEl.innerHTML = "";
+      return;
+    }
+    const sIdx = await getSearchIndex();
+    if (!sIdx) return;
+    const hits = JSON.parse(sIdx.searchJson(q.trim(), 25)) as Array<{ surah: number; ayah: number; page: number; wordPos: number; isRoot: boolean; snippet: string }>;
+    const packKey = (s: number, a: number, w: number) => s * 4294967296 + a * 65536 + w;
+    for (const h of hits) {
+      for (let wp = Math.max(1, h.wordPos); wp <= h.wordPos + 4; wp++) {
+        state.searchHighlightWords.add(packKey(h.surah, h.ayah, wp));
+      }
+    }
+    if (jumpToFirst && hits.length > 0 && !new URLSearchParams(location.search).has("page")) {
+      state.page = hits[0].page;
+    }
+    resEl.innerHTML = hits.slice(0, 8).map((h) =>
+      `<button class="chip" data-pg="${h.page}" data-s="${h.surah}" data-a="${h.ayah}" data-w="${h.wordPos}" style="text-align:right;width:100%">[${h.surah}:${h.ayah} p.${h.page}] ${h.snippet.slice(0, 48)}</button>`
+    ).join("");
+    resEl.querySelectorAll<HTMLButtonElement>("button").forEach((b) => {
+      b.onclick = () => {
+        state.surface = "mushaf";
+        state.page = Number(b.dataset.pg);
+        state.activeWord = { surah: Number(b.dataset.s), ayah: Number(b.dataset.a), wordPos: Number(b.dataset.w) };
+        (document.getElementById("pageInput") as HTMLInputElement).value = String(state.page);
+        renderCurrent();
+      };
+    });
+  };
+
+  const searchIn = document.getElementById("searchInput") as HTMLInputElement | null;
+  if (searchIn) {
+    searchIn.value = state.searchQuery;
+    searchIn.oninput = async () => { await applySearch(searchIn.value, false); renderCurrent(); };
+  }
+  if (state.searchQuery) {
+    await applySearch(state.searchQuery, true);
+  }
 
   const benchBtn = document.getElementById("bench60Btn");
   if (benchBtn) benchBtn.onclick = () => { runBench60Frames(); };

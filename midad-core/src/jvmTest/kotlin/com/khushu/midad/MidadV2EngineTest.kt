@@ -136,11 +136,57 @@ class MidadV2EngineTest {
         assertTrue(builtSlug.bandRefs.isNotEmpty())
 
         val v4Dir = root.resolve("mushaf/kfqpc_v4")
-        val v4Master = MidadPackCodec.decodeMag1(v4Dir.resolve("master_atoms.midad").readBytes())
-        val v4Juz = MidadPackCodec.decodeMjuz(v4Dir.resolve("juz/juz01.mjuz").readBytes())
-        val v4P3Mag = MidadPackCodec.decodeMag3(v4Juz.pages[3]!!.second, v4Master.atoms)
+        val dictFile = v4Dir.resolve("atoms.zdict")
+        val dictBytes = if (dictFile.isFile) dictFile.readBytes() else null
+        val coreFile = v4Dir.resolve("core_masters.midad")
+        val v4MasterFile = if (coreFile.isFile) coreFile else v4Dir.resolve("master_atoms.midad")
+        val v4Master = if (coreFile.isFile) {
+            MidadPackCodec.decodeMag4(v4MasterFile.readBytes(), dictBytes = dictBytes)
+        } else {
+            MidadPackCodec.decodeMag1(v4MasterFile.readBytes())
+        }
+        val v4Juz = MidadPackCodec.decodeMjuz(v4Dir.resolve("juz/juz01.mjuz").readBytes(), dictBytes)
+        val p3MagBytes = v4Juz.pages[3]!!.second
+        val v4P3Mag = if (p3MagBytes[3] == '4'.code.toByte()) {
+            MidadPackCodec.decodeMag4(
+                p3MagBytes,
+                sharedBank = v4Master.atomBank,
+                localBank = v4Juz.localAtomBank,
+                dictBytes = dictBytes,
+            )
+        } else {
+            MidadPackCodec.decodeMag3(p3MagBytes, v4Master.atoms)
+        }
         val (compactSlug, remap) = MidadSlugBuilder.buildCompactForTable(v4P3Mag)
-        assertTrue(compactSlug.atoms.size in 100..2500, "Compact page Slug atom count should be tiny vs 180k master pool, got ${compactSlug.atoms.size}")
+        assertTrue(compactSlug.atoms.size in 100..2500, "Compact page Slug atom count should be tiny vs master pool, got ${compactSlug.atoms.size}")
         assertEquals(compactSlug.atoms.size, remap.size)
+
+        // Verify MIDAD4 study packs (MATX + MWBW + madani QVL4) when present on disk
+        val matxFile = root.resolve("study/search.matx")
+        if (matxFile.isFile) {
+            val sIdx = MidadPackCodec.decodeMatx(matxFile.readBytes())
+            assertEquals(6236, sIdx.ayahCount)
+            assertTrue(sIdx.rootCount > 1500)
+            val hits = sIdx.search("الحمد لله رب العالمين", 10)
+            assertTrue(hits.any { it.surah == 1 && it.ayah == 2 }, "Expected Al-Fatiha 1:2 search hit")
+        }
+        val wbwFile = root.resolve("study/wbw_en.mwbw")
+        if (wbwFile.isFile) {
+            val wbw = MidadPackCodec.decodeMwbw(wbwFile.readBytes())
+            assertEquals(6236, wbw.verseCount)
+            assertEquals("In (the) name", wbw.wordGloss(1, 1, 1)?.first)
+        }
+        val madDir = root.resolve("mushaf/madani_1441")
+        val madJuz1 = madDir.resolve("juz/juz01.mjuz")
+        if (madJuz1.isFile) {
+            val mDictFile = madDir.resolve("atoms.zdict")
+            val mDict = if (mDictFile.isFile) mDictFile.readBytes() else null
+            val mArch = MidadPackCodec.decodeMjuz(madJuz1.readBytes(), mDict)
+            val qvlB = mArch.qvlPages[1]
+            if (qvlB != null) {
+                val letters = MidadPackCodec.decodeQvl4(qvlB)
+                assertTrue(letters.size >= 140, "Expected >=140 segmented QVL4 letters on Page 1")
+            }
+        }
     }
 }

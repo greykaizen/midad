@@ -229,8 +229,7 @@ class MidadSceneBuffer(
 
         val glyphs = scene.glyphs
         ensureGlyphCap(glyphs.size)
-        val hasLocal = primaryTable.atoms.isNotEmpty()
-        val hasShared = primaryTable.sharedAtoms.isNotEmpty()
+        val hasAtomsAny = primaryTable.hasAnyAtoms()
 
         for (i in glyphs.indices) {
             val gd = glyphs[i]
@@ -239,23 +238,18 @@ class MidadSceneBuffer(
                 gd.sourceKind, gd.glyphIdx, gd.cutPieceIdx, gd.clusterLetterCount,
                 gd.x, gd.y, gd.scaleX, gd.scale, gd.alpha, gd.sclx, gd.role, col, gd.progress,
             )
-            if (gd.sourceKind != 0 || gd.alpha <= 0.005f || gd.cutPieceIdx >= 0 || (!hasLocal && !hasShared)) continue
+            if (gd.sourceKind != 0 || gd.alpha <= 0.005f || gd.cutPieceIdx >= 0 || !hasAtomsAny) continue
             val g = primaryTable.glyphs.getOrNull(gd.glyphIdx) ?: continue
             val refs = g.atomRefs
             for (rIdx in refs.indices) {
                 val ref = refs[rIdx]
-                val atom = if (ref.isShared && hasShared) {
-                    primaryTable.sharedAtoms.getOrNull(ref.atomIdx)
-                } else {
-                    primaryTable.atoms.getOrNull(ref.atomIdx)
-                } ?: continue
-                val ap = atom.path
-                val aw = max(1e-3f, ap.maxX - ap.minX)
-                val ah = max(1e-3f, ap.maxY - ap.minY)
+                val aw = max(1e-3f, primaryTable.resolveAtomWidth(ref.atomIdx, ref.isShared))
+                val ah = max(1e-3f, primaryTable.resolveAtomHeight(ref.atomIdx, ref.isShared))
+                val akind = primaryTable.resolveAtomKindCode(ref.atomIdx, ref.isShared)
                 addAtom(
                     atomIdx = ref.atomIdx,
                     isShared = ref.isShared,
-                    kind = atom.kind.code,
+                    kind = akind,
                     x = gd.x + ref.offsetX * gd.scaleX,
                     y = gd.y + ref.offsetY * gd.scale,
                     w = aw,
@@ -296,31 +290,71 @@ class MidadSceneBuffer(
  */
 object MidadSlugBuilder {
 
-    fun buildFromAtoms(atoms: List<MidadAtom>, hBands: Int = 8, vBands: Int = 8): MidadSlugBuffer {
-        val descList = ArrayList<MidadSlugAtomDesc>(atoms.size)
-        var curvesCap = max(256, atoms.size * 12)
+    fun buildFromAtoms(atoms: List<MidadAtom>, hBands: Int = 8, vBands: Int = 8): MidadSlugBuffer =
+        buildFromRefs(
+            count = atoms.size,
+            getW = { i -> atoms[i].path.let { max(1e-3f, it.maxX - it.minX) } },
+            getH = { i -> atoms[i].path.let { max(1e-3f, it.maxY - it.minY) } },
+            getOps = { i -> atoms[i].path.ops },
+            getOpStart = { 0 },
+            getOpCount = { i -> atoms[i].path.ops.size },
+            getCoords = { i -> atoms[i].path.coords },
+            getCoordStart = { 0 },
+            hBands = hBands,
+            vBands = vBands,
+        )
+
+    fun buildFromAtomBank(bank: MidadAtomBank, hBands: Int = 8, vBands: Int = 8): MidadSlugBuffer =
+        buildFromRefs(
+            count = bank.count,
+            getW = { i -> max(1e-3f, bank.maxX[i] - bank.minX[i]) },
+            getH = { i -> max(1e-3f, bank.maxY[i] - bank.minY[i]) },
+            getOps = { bank.ops },
+            getOpStart = { i -> bank.opStarts[i] },
+            getOpCount = { i -> bank.opCounts[i] },
+            getCoords = { bank.coords },
+            getCoordStart = { i -> bank.coordStarts[i] },
+            hBands = hBands,
+            vBands = vBands,
+        )
+
+    private fun buildFromRefs(
+        count: Int,
+        getW: (Int) -> Float,
+        getH: (Int) -> Float,
+        getOps: (Int) -> ByteArray,
+        getOpStart: (Int) -> Int,
+        getOpCount: (Int) -> Int,
+        getCoords: (Int) -> FloatArray,
+        getCoordStart: (Int) -> Int,
+        hBands: Int = 8,
+        vBands: Int = 8,
+    ): MidadSlugBuffer {
+        val descList = ArrayList<MidadSlugAtomDesc>(count)
+        var curvesCap = max(256, count * 12)
         var curveFloats = FloatArray(curvesCap * 6)
         var curveCount = 0
 
-        val bandsCap = max(16, atoms.size * (hBands + vBands))
+        val bandsCap = max(16, count * (hBands + vBands))
         val bandStarts = IntArray(bandsCap)
         val bandCounts = IntArray(bandsCap)
-        var refsCap = max(512, atoms.size * 24)
+        var refsCap = max(512, count * 24)
         var refs = IntArray(refsCap)
         var refCount = 0
 
         var scratch = IntArray(128)
         var bandIdx = 0
 
-        for (ai in atoms.indices) {
-            val ap = atoms[ai].path
-            val w = max(1e-3f, ap.maxX - ap.minX)
-            val h = max(1e-3f, ap.maxY - ap.minY)
+        for (ai in 0 until count) {
+            val w = getW(ai)
+            val h = getH(ai)
 
             val firstCurve = curveCount
-            val ops = ap.ops
-            val coords = ap.coords
-            var cp = 0
+            val ops = getOps(ai)
+            val opStart = getOpStart(ai)
+            val opCount = getOpCount(ai)
+            val coords = getCoords(ai)
+            var cp = getCoordStart(ai)
             var sx = 0f
             var sy = 0f
             var px = 0f
@@ -341,7 +375,7 @@ object MidadSlugBuilder {
                 curveCount++
             }
 
-            for (oi in ops.indices) {
+            for (oi in opStart until opStart + opCount) {
                 when (ops[oi].toInt()) {
                     0 -> { // M
                         px = coords[cp]
@@ -408,7 +442,6 @@ object MidadSlugBuilder {
                         scratch[cnt++] = ci
                     }
                 }
-                // Sort descending by max X so early shader break triggers accurately
                 sortCurvesDesc(scratch, cnt, curveFloats, xAxis = true)
                 bandStarts[bandIdx] = refCount
                 bandCounts[bandIdx] = cnt
@@ -462,20 +495,93 @@ object MidadSlugBuilder {
 
     /**
      * Build a compact GPU Slug buffer containing only the unique atoms referenced by [table]'s glyphs,
-     * paired with a map from sparse `(atomIdx)` to dense `0..K-1` Slug atom indices.
+     * paired with a map keyed by `(atomIdx shl 1) or (if (isShared) 1 else 0)` -> dense `0..K-1`.
+     * Reads directly from zero-GC [MidadAtomBank] arrays when available.
      */
     fun buildCompactForTable(table: MidadGlyphTable): Pair<MidadSlugBuffer, HashMap<Int, Int>> {
-        val denseAtoms = ArrayList<MidadAtom>(512)
+        val denseIdxList = IntArray(max(256, table.glyphs.size * 2))
+        val denseShared = BooleanArray(denseIdxList.size)
+        var denseCap = denseIdxList.size
+        var idArr = denseIdxList
+        var shArr = denseShared
+        var denseCount = 0
         val remap = HashMap<Int, Int>(512)
+
         for (g in table.glyphs) {
             for (ref in g.atomRefs) {
-                if (remap.containsKey(ref.atomIdx)) continue
-                val atom = table.resolveAtom(ref.atomIdx, ref.isShared) ?: continue
-                remap[ref.atomIdx] = denseAtoms.size
-                denseAtoms.add(atom)
+                val key = (ref.atomIdx shl 1) or (if (ref.isShared) 1 else 0)
+                if (remap.containsKey(key)) continue
+                val exists = if (ref.isShared) {
+                    (table.sharedAtomBank != null && ref.atomIdx in 0 until table.sharedAtomBank.count) ||
+                        (ref.atomIdx in table.sharedAtoms.indices)
+                } else {
+                    (table.atomBank != null && ref.atomIdx in 0 until table.atomBank.count) ||
+                        (ref.atomIdx in table.atoms.indices)
+                }
+                if (!exists) continue
+                if (denseCount >= denseCap) {
+                    denseCap *= 2
+                    idArr = idArr.copyOf(denseCap)
+                    shArr = shArr.copyOf(denseCap)
+                }
+                idArr[denseCount] = ref.atomIdx
+                shArr[denseCount] = ref.isShared
+                remap[key] = denseCount
+                denseCount++
             }
         }
-        return buildFromAtoms(denseAtoms) to remap
+
+        val sBank = table.sharedAtomBank
+        val lBank = table.atomBank
+        val sList = table.sharedAtoms
+        val lList = table.atoms
+
+        val buf = buildFromRefs(
+            count = denseCount,
+            getW = { d -> max(1e-3f, table.resolveAtomWidth(idArr[d], shArr[d])) },
+            getH = { d -> max(1e-3f, table.resolveAtomHeight(idArr[d], shArr[d])) },
+            getOps = { d ->
+                val ai = idArr[d]
+                if (shArr[d]) {
+                    sBank?.ops ?: sList[ai].path.ops
+                } else {
+                    lBank?.ops ?: lList[ai].path.ops
+                }
+            },
+            getOpStart = { d ->
+                val ai = idArr[d]
+                if (shArr[d]) {
+                    sBank?.opStarts?.get(ai) ?: 0
+                } else {
+                    lBank?.opStarts?.get(ai) ?: 0
+                }
+            },
+            getOpCount = { d ->
+                val ai = idArr[d]
+                if (shArr[d]) {
+                    sBank?.opCounts?.get(ai) ?: sList[ai].path.ops.size
+                } else {
+                    lBank?.opCounts?.get(ai) ?: lList[ai].path.ops.size
+                }
+            },
+            getCoords = { d ->
+                val ai = idArr[d]
+                if (shArr[d]) {
+                    sBank?.coords ?: sList[ai].path.coords
+                } else {
+                    lBank?.coords ?: lList[ai].path.coords
+                }
+            },
+            getCoordStart = { d ->
+                val ai = idArr[d]
+                if (shArr[d]) {
+                    sBank?.coordStarts?.get(ai) ?: 0
+                } else {
+                    lBank?.coordStarts?.get(ai) ?: 0
+                }
+            },
+        )
+        return buf to remap
     }
 
     private fun sortCurvesDesc(indices: IntArray, count: Int, curveFloats: FloatArray, xAxis: Boolean) {

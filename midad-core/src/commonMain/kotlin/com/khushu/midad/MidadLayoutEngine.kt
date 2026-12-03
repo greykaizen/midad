@@ -50,6 +50,10 @@ object MidadLayoutEngine {
         val activeAudioMs: Int? = null,
         val chromePack: MidadChromePack? = null,
         val showChromeBorders: Boolean = true,
+        val hideAyahMarkers: Boolean = false,
+        val hifzFeedbackByWord: Map<Long, Int> = emptyMap(),
+        val searchHighlightWords: Set<Long> = emptySet(),
+        val activeQvlLetterIdx: Int? = null,
     )
 
     data class DrawRect(
@@ -123,6 +127,18 @@ object MidadLayoutEngine {
         val waqfCode: Int,
     )
 
+    data class QvlLetterHitBox(
+        val letterIdx: Int,
+        val wordIdx: Int,
+        val charStart: Int,
+        val charLen: Int,
+        val codepoint: Int,
+        val minX: Float,
+        val minY: Float,
+        val maxX: Float,
+        val maxY: Float,
+    )
+
     class RenderScene(
         val width: Float,
         val height: Float,
@@ -132,6 +148,7 @@ object MidadLayoutEngine {
         val rules: List<DrawRule>,
         val glyphs: List<GlyphDraw>,
         val hitBoxes: List<WordHitBox>,
+        val qvlLetterBoxes: List<QvlLetterHitBox> = emptyList(),
     )
 
     fun layoutMushafPage(
@@ -298,9 +315,26 @@ object MidadLayoutEngine {
             )
         }
 
-        // Illuminated corner chrome & marginalia indicators when chromePack or marginalia present
         if (options.showChromeBorders) {
             emitPageChromeAndMarginalia(page, totalW, totalH, options, rects, rules, glyphs)
+        }
+
+        val qvlBoxes = if (page.qvlLetters.isNotEmpty()) {
+            ArrayList<QvlLetterHitBox>(page.qvlLetters.size).apply {
+                for (li in page.qvlLetters.indices) {
+                    val lt = page.qvlLetters[li]
+                    val px0 = offsetX + lt.minX * scale
+                    val py0 = offsetY + lt.minY * scale
+                    val px1 = offsetX + lt.maxX * scale
+                    val py1 = offsetY + lt.maxY * scale
+                    add(QvlLetterHitBox(li, lt.wordIdx, lt.charStart, lt.charLen, lt.codepoint, px0, py0, px1, py1))
+                    if (options.activeQvlLetterIdx == li) {
+                        rects.add(DrawRect(px0 - 1.5f, py0 - 1.5f, max(4f, px1 - px0 + 3f), max(6f, py1 - py0 + 3f), "#660EA5E9", 3f, 0L))
+                    }
+                }
+            }
+        } else {
+            emptyList()
         }
 
         return RenderScene(
@@ -312,6 +346,7 @@ object MidadLayoutEngine {
             rules = rules,
             glyphs = glyphs,
             hitBoxes = hitBoxes,
+            qvlLetterBoxes = qvlBoxes,
         )
     }
 
@@ -795,6 +830,24 @@ object MidadLayoutEngine {
         x: Float,
         y: Float,
     ): SubLetterHit? {
+        if (scene.qvlLetterBoxes.isNotEmpty()) {
+            val hitQvl = scene.qvlLetterBoxes.firstOrNull { x in (it.minX - 1.5f)..(it.maxX + 1.5f) && y in (it.minY - 2f)..(it.maxY + 2f) }
+            if (hitQvl != null) {
+                val word = hitTest(scene, x, y) ?: scene.hitBoxes.getOrNull(hitQvl.wordIdx)
+                if (word != null) {
+                    return SubLetterHit(
+                        word = word,
+                        glyphIdx = hitQvl.letterIdx,
+                        letterSlot = hitQvl.charStart,
+                        charStart = hitQvl.charStart,
+                        charEnd = hitQvl.charStart + hitQvl.charLen,
+                        tajweedRuleId = word.primaryRuleId,
+                        rootStr = word.rootStr,
+                        waqfCode = word.waqfCode,
+                    )
+                }
+            }
+        }
         val word = hitTest(scene, x, y) ?: return null
         val wk = word.wordKeyPacked
         var bestGlyph: GlyphDraw? = null
@@ -994,6 +1047,18 @@ object MidadLayoutEngine {
         if (ayahKey in options.mutashabihatAyahKeys && tokenType == MidadTokenType.WORD) {
             rects.add(DrawRect(minX, maxY + 2f, w, 2.5f, if (options.theme.isDark) "#60A5FA" else "#2563EB", 1.5f, wordKey))
         }
+        if (wordKey in options.searchHighlightWords) {
+            rects.add(DrawRect(minX - 2.5f, minY - 2.5f, w + 5f, h + 5f, if (options.theme.isDark) "#55FACC15" else "#55EAB308", 5f, wordKey))
+        }
+        val fb = options.hifzFeedbackByWord[wordKey]
+        if (fb != null && tokenType == MidadTokenType.WORD) {
+            val fbHex = when (fb) {
+                1 -> "#3810B981" // green correct
+                2 -> "#48F59E0B" // amber hesitation
+                else -> "#48EF4444" // red mistake
+            }
+            rects.add(DrawRect(minX - 2f, minY - 2f, w + 4f, h + 4f, fbHex, 5f, wordKey))
+        }
         if (isWordMasked(wordKey, tokenType, options)) {
             rects.add(DrawRect(minX - 1f, minY, w + 2f, h, options.theme.maskFillHex, 6f, wordKey))
         }
@@ -1033,6 +1098,7 @@ object MidadLayoutEngine {
         pacerDimmed: Boolean,
         audioProgress: Float,
     ): Int {
+        if (options.hideAyahMarkers && tokenType == MidadTokenType.AYAH_MARKER) return 0
         val maskedAll = isWordMasked(wordKey, tokenType, options)
         val firstLetterOnly = !maskedAll &&
             options.hifzMaskMode == MidadHifzMaskMode.FIRST_LETTER &&

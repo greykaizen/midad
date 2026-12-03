@@ -44,6 +44,11 @@ const CASES: ShotCase[] = [
   { name: "30_v2_indopak_13_dk_p1", query: "mode=mushaf&edition=indopak_13_dk&page=1&layout=FITTED&theme=paper&ruled=1&width=640" },
   { name: "31_v3_webgl2_slug_kfqpc_v4_p3", query: "mode=mushaf&backend=slug&edition=kfqpc_v4&page=3&layout=FITTED&theme=paper&tajweed=1&width=620" },
   { name: "32_v3_webgl2_slug_madani_1441_p42", query: "mode=mushaf&backend=slug&edition=madani_1441&page=42&layout=FITTED&theme=paper&tajweed=1&width=640" },
+  { name: "33_v4_webgl2_unified_kfqpc_v1_p1", query: "mode=mushaf&backend=slug&edition=kfqpc_v1&page=1&layout=FITTED&theme=paper&width=620" },
+  { name: "34_v4_madani_1441_qvl4_letter_p1", query: "mode=mushaf&backend=slug&edition=madani_1441&page=1&layout=FITTED&theme=paper&qvlLetter=4&width=620" },
+  { name: "35_v4_matx_search_kursi", query: "mode=mushaf&backend=slug&edition=madani_1441&page=42&layout=FITTED&theme=paper&search=%D8%A7%D9%84%D8%AD%D9%8A%20%D8%A7%D9%84%D9%82%D9%8A%D9%88%D9%85&width=640" },
+  { name: "36_v4_hifz_hide_ayah_and_heatmap", query: "mode=mushaf&backend=slug&edition=dk_madina_v2&page=1&layout=FITTED&theme=paper&hideAyah=1&hifzHeatmap=1&width=620" },
+  { name: "37_v4_ucamera_gpu_zoom_kfqpc_v4", query: "mode=mushaf&backend=slug&edition=kfqpc_v4&page=3&layout=FITTED&theme=paper&tajweed=1&zoom=1.35&width=620" },
 ];
 
 class CdpClient {
@@ -171,7 +176,10 @@ async function main() {
         ready = Boolean(await cdp.evalJs("Boolean(window.__midadReady)"));
         if (ready) break;
       }
-      if (!ready) throw new Error(`Timeout waiting for __midadReady on ${c.name}`);
+      if (!ready) {
+        const insp = await cdp.evalJs("document.getElementById('wordInspector')?.textContent ?? ''");
+        throw new Error(`Timeout waiting for __midadReady on ${c.name}. Inspector=${insp} Errors=${cdp.errors.join(" | ")}`);
+      }
       await Bun.sleep(80);
 
       const rect = await cdp.evalJs(
@@ -207,6 +215,12 @@ async function main() {
         benchLog[c.name] = await cdp.evalJs("window.runMidadBench60()");
       } else if (c.name === "02_mushaf_dk_madina_v2_p42_kursi" || c.name === "14_mushaf_madani_1441_p42") {
         benchLog[c.name] = await cdp.evalJs("window.runMidadBench60()");
+      } else if (c.name === "37_v4_ucamera_gpu_zoom_kfqpc_v4") {
+        const slugTelemetry = await cdp.evalJs("document.getElementById('tBackend')?.textContent ?? ''");
+        if (!String(slugTelemetry).includes("WebGL2 Slug")) {
+          throw new Error(`Expected WebGL2 Slug active on ${c.name}, got ${slugTelemetry}`);
+        }
+        benchLog["37_v4_ucamera_zoom60"] = await cdp.evalJs("window.runMidadZoom60()");
       }
       console.log(`Captured ${c.name}.png (${Math.round(rect.w)}x${Math.round(rect.h)}) dec=${tel?.decodeMs ?? "?"}ms lay=${tel?.layoutMs ?? "?"}ms paint=${tel?.paintMs ?? "?"}ms`);
     }

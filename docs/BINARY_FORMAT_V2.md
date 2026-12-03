@@ -107,3 +107,17 @@ Packed at **`MAG2` Atom granularity** (`~15–35 Q curves` per atom) for minimal
 | `MAR3` | **Sparse Step-Mask + Skeleton Word Runs** | Production v3 | Uses `stepZeroMask` (`bit0=xAdv!=0, bit1=xOff!=0, bit2=yOff!=0, bits 3..7=flags`) with tuple-local correlation + optional `omitAyahTokens` (reconstructed 1:1 from `MST2`), shrinking Ayah packs to **`10–210 KB` glyphs + `202–534 KB` runs**. |
 | `MAP3` | **Columnar SoA Mushaf Page** | Production v3 | Stores delta-coded `ayahId`, columnar coordinates, `(1000+zigzag)` `scaleX`, and SoA lines/words/glyphs (`~908–1053 KB` total for 604–847 pages). |
 | `MJUZ` | **Solid 30-Juz Streamable Archive + `MasterAtomPool`** | Production v3 | Pairs a deduplicated edition-wide `master_atoms.midad` (`Vector-JBIG2` Hausdorff + Euler parity + quantized affine instancing) with 30 solid `Zstd-22` `juzXX.mjuz` archives (`~230–310 KB` per Juz). |
+
+---
+
+## 6. `MIDAD4` Tiered Core+Juz Sharding, `QVL4`, `MATX`, & `MWBW` (`MAG4` / `MJUZ v4` / `QVL4` / `MATX` / `MWBW`)
+
+Built for sub-160 ms cold loads (`1.17–1.90 MiB` first-page boot across `madani_1441`, `kfqpc_v4`, and `kfqpc_v1`), sacred anti-Xerox JBIG2 parity (`192 px/em` `1.8%` area 3x3 eroded XOR `hard_err == 0` + `0.030%` whole-glyph auto-demotion), sub-word letter selection, and zero-dependency offline Quran study:
+
+| Magic | Role | Status | Key v4 Design |
+|---|---|---|---|
+| `MAG4` | **Dictionary-Trained Tiered Vector Atoms (`core_masters` + `atoms.zdict`)** | Production v4 | Extends `MAG3` with flag bit `4` (`has_external_shared_atoms`, pooling `core_masters.midad` <= 8,000 cross-Juz core atoms + per-Juz local atom banks) and flag bit `16` (`uses_dict` via `64 KiB` trained `atoms.zdict`), plus quantized affine `(sx, sy)` instance scaling (`+/-20%` mark stretch). |
+| `MJUZ v4` | **Tiered `juzXX.mjuz` Shard (`header[4:6] == 0x04 0x00`)** | Production v4 | Bundles a Juz-local `MAG4` atom bank (`juz01`: `914.3 KiB–1.59 MiB`), all Juz `.mpage` layouts, per-page `MAG4` ref chunks, and optional `QVL4` letter hit-boxes into one HTTP fetch alongside `core_masters.midad` + `atoms.zdict`. |
+| `QVL4` | **Columnar Sub-Word Letter & Tashkeel Hit-Box Stream** | Production v4 | Stores quantized `(word_idx, char_start, char_len, codepoint, bbox)` spans for `madani_1441` (`333,220` letters / `261,953` pieces across `604` pages) enabling exact letter-level tap, selection, and Tajweed inspection inside pre-shaped Mushafs. |
+| `MATX` | **Offline Inverted Search Pack (`study/search.matx`)** | Production v4 | Zstd-compressed canonical normalized text (with QUL Uthmani alef equivalence folds) + Arabic triliteral root index (`6,236` ayahs, `1,651` roots, **`254.7 KiB`** / `260,801 B`) for instant offline word/substring/root search. |
+| `MWBW` | **Offline Word-by-Word Gloss Pack (`study/wbw_en.mwbw`)** | Production v4 | Columnar deduplicated English glossary (`83,665` word rows across `6,236` ayahs, **`409.3 KiB`**) powering zero-network tap-for-meaning word inspectors. |

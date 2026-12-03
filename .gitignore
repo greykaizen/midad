@@ -5,12 +5,16 @@ build/
 local.properties
 *.hprof
 
-# Python / uv
+# Python / uv / Rust PyO3
 .venv/
+**/.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+midad-compile/rust/target/
+*.so
+*.pyd
 
 # Bun / JS / Workbench
 node_modules/

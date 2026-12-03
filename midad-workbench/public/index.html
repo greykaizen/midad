@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MIDAD v3 (مِداد) — Extreme Compression &amp; Zero-GC Slug Engine</title>
+  <title>MIDAD v4 (مِداد) — Sharded Zero-GC Slug &amp; Unified WebGL2 Engine</title>
   <style>
     :root {
       --bg: #0f141b;
@@ -103,10 +103,12 @@
     }
     .canvas-stack { position: relative; display: inline-block; }
     canvas { display: block; cursor: pointer; border-radius: 8px; }
+    #midadCanvas { position: relative; z-index: 2; }
     #slugCanvas {
       position: absolute;
       left: 0;
       top: 0;
+      z-index: 1;
       pointer-events: none;
       display: none;
     }
@@ -274,6 +276,7 @@
     <div class="toggle-row"><span>Knuth–Plass DP + Continuous SCLX/hz</span><input id="kpToggle" type="checkbox" checked /></div>
     <div class="toggle-row"><span>Ruled Baselines / QVO2 Chrome Borders</span><input id="ruledToggle" type="checkbox" /></div>
     <div class="toggle-row"><span>Mutashabihat + Root Glow (on click)</span><input id="mutashabihatToggle" type="checkbox" /></div>
+    <div class="toggle-row"><span>Hide Ayah Numbers (Hifz Test)</span><input id="hideAyahMarkersToggle" type="checkbox" /></div>
     <div class="toggle-row"><span>Parchment Grain + 8× Split Loupe</span><input id="loupeToggle" type="checkbox" /></div>
 
     <div class="group">
@@ -296,9 +299,20 @@
       </div>
     </div>
 
+    <div class="group">
+      <label>Instant Search (MATX Arabic + Roots)</label>
+      <input id="searchInput" type="text" dir="rtl" placeholder="ابحث عن آية أو جذر (مثل: رحم، الحمد لله)" />
+      <div id="searchResults" style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;font-size:11px"></div>
+    </div>
+
     <div class="row">
       <button class="primary" id="exportSvgBtn">Export SVG</button>
       <button id="exportCardBtn">Quote Card SVG</button>
+    </div>
+
+    <div class="row">
+      <button id="hifzHeatmapBtn" style="font-size:11px">Demo AI Hifz Heatmap</button>
+      <button id="resetCamBtn" style="font-size:11px">Reset Zoom (1.0x)</button>
     </div>
 
     <div class="group">
@@ -309,7 +323,7 @@
 
   <main>
     <div class="hud" id="telemetryHud">
-      <span>Engine: <strong id="tBackend">MIDAD3 KMP</strong></span>
+      <span>Engine: <strong id="tBackend">MIDAD4 KMP</strong></span>
       <span>Decode: <strong id="tDecode">-</strong></span>
       <span>Layout: <strong id="tLayout">-</strong></span>
       <span>Paint: <strong id="tPaint">-</strong></span>

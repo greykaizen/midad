@@ -175,9 +175,39 @@ class MidadGlyphTable(
     val cutLigatures: Map<Long, List<MidadPathData>>,
     val atoms: List<MidadAtom> = emptyList(),
     val sharedAtoms: List<MidadAtom> = emptyList(),
+    val atomBank: MidadAtomBank? = null,
+    val sharedAtomBank: MidadAtomBank? = null,
 ) {
     fun resolveAtom(atomIdx: Int, isShared: Boolean): MidadAtom? =
-        if (isShared && sharedAtoms.isNotEmpty()) sharedAtoms.getOrNull(atomIdx) else atoms.getOrNull(atomIdx)
+        if (isShared) {
+            sharedAtomBank?.atomFor(atomIdx) ?: sharedAtoms.getOrNull(atomIdx)
+        } else {
+            atomBank?.atomFor(atomIdx) ?: atoms.getOrNull(atomIdx)
+        }
+
+    fun resolveAtomKindCode(atomIdx: Int, isShared: Boolean): Int =
+        if (isShared) {
+            sharedAtomBank?.kindCode(atomIdx) ?: sharedAtoms.getOrNull(atomIdx)?.kind?.code ?: 0
+        } else {
+            atomBank?.kindCode(atomIdx) ?: atoms.getOrNull(atomIdx)?.kind?.code ?: 0
+        }
+
+    fun resolveAtomWidth(atomIdx: Int, isShared: Boolean): Float =
+        if (isShared) {
+            sharedAtomBank?.width(atomIdx) ?: sharedAtoms.getOrNull(atomIdx)?.path?.let { it.maxX - it.minX } ?: 0f
+        } else {
+            atomBank?.width(atomIdx) ?: atoms.getOrNull(atomIdx)?.path?.let { it.maxX - it.minX } ?: 0f
+        }
+
+    fun resolveAtomHeight(atomIdx: Int, isShared: Boolean): Float =
+        if (isShared) {
+            sharedAtomBank?.height(atomIdx) ?: sharedAtoms.getOrNull(atomIdx)?.path?.let { it.maxY - it.minY } ?: 0f
+        } else {
+            atomBank?.height(atomIdx) ?: atoms.getOrNull(atomIdx)?.path?.let { it.maxY - it.minY } ?: 0f
+        }
+
+    fun hasAnyAtoms(): Boolean =
+        (atomBank?.count ?: 0) > 0 || (sharedAtomBank?.count ?: 0) > 0 || atoms.isNotEmpty() || sharedAtoms.isNotEmpty()
 
     fun cutPieces(glyphIdx: Int, letterCount: Int): List<MidadPathData>? =
         cutLigatures[cutKey(glyphIdx, letterCount)]
@@ -207,10 +237,23 @@ class MidadScriptTable(
     val skeleton: List<MidadSkeletonAyah>? = null,
 )
 
+data class MidadQvlLetter(
+    val wordIdx: Int,
+    val charStart: Int,
+    val charLen: Int,
+    val codepoint: Int,
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float,
+)
+
 class MidadJuzArchive(
     val juzNo: Int,
     /** Map from 1-based Mushaf page number to `(mapBytes, magBytes)`. */
     val pages: Map<Int, Pair<ByteArray, ByteArray>>,
+    val qvlPages: Map<Int, ByteArray> = emptyMap(),
+    val localAtomBank: MidadAtomBank? = null,
 )
 
 data class MidadGlyphStep(
@@ -335,7 +378,11 @@ class MidadPage(
     val words: List<MidadPageWord>,
     val glyphs: List<MidadPlacedGlyph>,
     val marginalia: List<MidadMarginalia> = emptyList(),
-)
+    val qvlLetters: List<MidadQvlLetter> = emptyList(),
+) {
+    fun withQvlLetters(letters: List<MidadQvlLetter>): MidadPage =
+        MidadPage(quant, pageNumber, pageWidth, pageHeight, lines, words, glyphs, marginalia, letters)
+}
 
 data class MidadTajweedSpan(
     val charStart: Int,

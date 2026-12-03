@@ -29,6 +29,10 @@ const MIME_MAP: Record<string, string> = {
   ".mat1": "application/octet-stream",
   ".mrm1": "application/octet-stream",
   ".slg1": "application/octet-stream",
+  ".wasm": "application/wasm",
+  ".zdict": "application/octet-stream",
+  ".matx": "application/octet-stream",
+  ".mwbw": "application/octet-stream",
 };
 
 let cachedAppBundle: { js: string; builtAt: number } | null = null;
@@ -106,17 +110,17 @@ const server = Bun.serve({
       }
       const slgFile = join(packDir, "glyphs.slg1");
       if (!existsSync(slgFile)) {
-        const proc = Bun.spawnSync(
-          ["uv", "run", "python", "-c", `from pathlib import Path; from midad_compile.slug_packer import compile_slg1_for_pack_dir; print(compile_slg1_for_pack_dir(Path(${JSON.stringify(packDir)})))`],
-          { cwd: resolve(REPO_ROOT, "midad-compile") }
-        );
-        if (proc.exitCode !== 0 || !existsSync(slgFile)) {
-          return new Response(Buffer.from(proc.stderr).toString() || "SLG1 compile failed", { status: 500 });
-        }
+        return new Response("Prebuilt SLG1 not present; client builds compact SLG1 in-memory", { status: 404 });
       }
       return new Response(Bun.file(slgFile), {
         headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" },
       });
+    }
+    if (p === "/zstd.wasm") {
+      return serveStaticUnder(
+        resolve(WORKBENCH_ROOT, "node_modules/@bokuweb/zstd-wasm/dist/esm"),
+        "zstd.wasm"
+      );
     }
     if (p.startsWith("/midad-js/")) {
       return serveStaticUnder(MIDAD_JS_DIR, p.slice("/midad-js/".length));

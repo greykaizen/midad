@@ -8,6 +8,7 @@
     "verify": "bun run src/verify_visuals.ts"
   },
   "dependencies": {
+    "@bokuweb/zstd-wasm": "^0.0.27",
     "fzstd": "^0.1.1"
   },
   "devDependencies": {

@@ -1,0 +1,15 @@
+[package]
+name = "midad_native"
+version = "0.1.0"
+edition = "2021"
+description = "Rust PyO3 accelerator for MIDAD v4 Bezier refit, JBIG2-safe atom clustering, subword splitting, 192px/em raster XOR verification, and Zstd dictionaries"
+
+[lib]
+name = "midad_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kurbo = "0.11"
+pyo3 = "0.24"
+rayon = "1.10"
+zstd = "0.13"

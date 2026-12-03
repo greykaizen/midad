@@ -95,3 +95,45 @@ Measured across `60` consecutive frames per surface inside `midad-workbench` (`M
 | `mushaf/madani_1441` p42 | `WebGL2 Slug v3` | `1,110` atoms (`1` draw call) | `1801.4 / 5.1 / 70.5 ms` | **`2.1 ms`** | `1.7 ms` | `9.0 ms` |
 | `mushaf/dk_madina_v2` p42 | `Cached2D v3 (HIT)` | `1,351` glyphs (`1,582` atoms) | `625.1 / 6.7 / 59.4 ms` | **`1.5 ms`** | `1.0 ms` | `8.3 ms` |
 | `mushaf/madani_1441` p42 | `Cached2D v3 (HIT)` | `1,062` glyphs (`1,110` atoms) | `1632.1 / 7.2 / 49.8 ms` | **`1.8 ms`** | `1.5 ms` | `11.5 ms` |
+
+---
+
+## v4 Measured Sharding, Cold-Load & Unified WebGL2 Ledger (`MIDAD4`: `MAG4` + `atoms.zdict` + `juz30_tiered` + `zstd-wasm`)
+
+Directly measured on disk in `/home/kaizen/Work/Khushu/midad/packs/` after `v4_packer` lossless-guarded compilation using the native Rust `midad_native` accelerator (`185,129,192 B` = **`176.55 MiB` total**, including `333,220` embedded `QVL4` letter hit-boxes in `madani_1441` and offline `search.matx` + `wbw_en.mwbw`):
+- **`ayah/` (24 packs)**: **`17.91 MiB`**
+- **`mushaf/` (15 editions)**: **`149.22 MiB`**
+- **`study/` (incl. `search.matx` + `wbw_en.mwbw`)**: **`5.70 MiB`** (`search.matx = 254.7 KiB` (`260,801 B`) for `6,236` ayahs / `1,651` roots; `wbw_en.mwbw = 409.3 KiB` for `83,665` English word glosses)
+- **`scripts/` + `ornaments/`**: **`3.22 MiB` + `0.47 MiB`**
+
+| Edition (604p `MIDAD4`) | `core_masters` + `atoms.zdict` | `juz01.mjuz` | **Cold p1 Payload** (`juz01` + `core` + `zdict`) | **All 30 Juz Total** *(vs v2)* | Final Masters (`JBIG2` rejected + auto-demoted) |
+|---|---|---|---|---|---|
+| `madani_1441` *(w/ `QVL4`)* | `218.5 KiB` (`2,139`) + `64.0 KiB` | `914.3 KiB` | **`1.17 MiB`** (`1,225,519 B`) | **`28.02 MiB`** *(-18.8% vs v2 `34.52 MB`)* | `87,371` masters (`58,702` JBIG2 rejected, `29` demoted) |
+| `kfqpc_v4` *(COLR Tajweed)* | `444.5 KiB` (`7,650`) + `64.0 KiB` | `1,308.7 KiB` *(+`725 KiB` spans)* | **`1.77 MiB`** (`1,860,752 B` core+zdict+juz01) | **`38.13 MiB`** *(-39.4% vs v2 `62.91 MB`)* | `182,968` masters (`172,899` JBIG2 rejected, `110` demoted) |
+| `kfqpc_v1` *(PUA Ligatures)* | `261.1 KiB` (`8,000`) + `64.0 KiB` | `1,625.1 KiB` | **`1.90 MiB`** (`1,997,014 B`) | **`51.69 MiB`** *(-36.8% vs v1 `81.75 MB`)* | `555,985` masters (`101,267` JBIG2 rejected, `6,288` demoted) |
+
+*Note on Sacred Integrity (`madani_1441` / `kfqpc_v4` / `kfqpc_v1`):* Compiling directly from lossless `QVP1` and raw HarfBuzz `.TTF`/`.tar.zst` outlines, enforcing `192 px/em` `1.8%` area-bounded 3x3 eroded XOR during clustering, AND auditing all `594,873 + 179,866 + 88,207` glyphs (`<= 0.030%` hard pixel diff & Euler parity, auto-demoting `29`, `110`, and `6,288` borderline glyphs back to exact raw atoms) keeps `kfqpc_v1` larger than `WOFF2` by deliberate zero-compromise preservation of sacred dots and strokes — verified `8/8` passing in `pytest` Gate `G10`.
+
+### v4 Chromium Telemetry (`benchmarks.json`, `@bokuweb/zstd-wasm` + Unified WebGL2 SDF+Slug + `uCamera`)
+
+| Surface | Mode / Shader | Cold Decode (v3 → **v4**) | Layout / Paint | 60f Median / p99 |
+|---|---|---|---|---|
+| `madani_1441` p1 (`QVP1` + `QVL4`) | `Cached2D v3` / `WebGL2 v4` (`288` atoms, `5` SDF) | `—` → **`102.0 ms`** / **`118.4 ms`** | `7.7 / 52.1 ms` | `—` |
+| `madani_1441` p42 | `Cached2D v3` / `WebGL2 Slug v4` (`1,110` atoms, `4` SDF) | `1,632.1–1,801.4 ms` → **`87.9–117.4 ms`** (**~16× faster**) | `9.8 / 116.9 ms` | **`5.3 ms` / `13.6 ms`** *(2D HIT: `2.6 ms`)* |
+| `kfqpc_v4` p3 (`COLR` Tajweed) | `WebGL2 Slug v4` (`1,174` atoms, `4` SDF) | `2,846.3 ms` → **`243.5 ms`** (**11.7× faster**) | `6.3 / 107.7 ms` | **`1.9 ms` / `8.5 ms`** |
+| `kfqpc_v4` p3 **Pinch/Scroll `uCamera` Zoom** | Unified WebGL2 Uniform (`renderCameraOnly`) | `224.8 ms` initial | `6.1 / 98.6 ms` | **`0.0 ms` / `0.1 ms`** |
+| `kfqpc_v1` p1 | `Cached2D v3` / `WebGL2 Slug v4` (`281` atoms, `4` SDF) | `4,840 ms` *(v3)* → **`150.6–154.3 ms`** (**~32× faster**) | `2.8 / 51.9 ms` | `—` |
+| `ayah/dk_madina_v2` (1:1–7) | `WebGL2 Slug v4` (`461` atoms) | `257.4 ms` → `267.3 ms` | `4.1 / 87.6 ms` | **`0.8 ms` / `6.3 ms`** |
+| `MATX` Search + `MWBW` + `Hifz` Mask (`35`/`36`) | `WebGL2 Slug v4` (`1,110` / `356` atoms) | `85.6 ms` (`35`) | `10.5 / 124.6 ms` | Instant offline word + root highlight & Hifz heatmap |
+
+---
+
+## Architecture & Benchmark Positioning vs External Engines
+
+| Engine / Family | Rendering Pipeline | Pack / Font Footprint | Cold Page-1 Latency | Key Advantages & Tradeoffs |
+|---|---|---|---|---|
+| **MIDAD v4 (`MIDAD4`)** | KMP (`JVM` + `JS`) zero-GC `MidadAtomBank` + Unified WebGL2 SDF+Slug + `uCamera` zoom | Class B Ayah: **`213.6 KB–1.68 MiB`**; 604p `uthmani_hafs_v18`: **`2.35 MiB`**; `madani_1441` (`+QVL4`): **`28.02 MiB`**; `kfqpc_v4`: **`38.13 MiB`**; `kfqpc_v1`: **`51.69 MiB`** *(down from `90.9 MiB` raw QVP+QVL; `1.17–1.90 MiB` p1 shards)* | **`85.6–243.5 ms`** (`zstd-wasm` + Juz shard; **`0.0 ms`** zoom frames) | Cross-platform vector geometry across `24` styles & `5` Riwayat, diagonal/vertical cut-ligature Tajweed, `333,220` `QVL4` sub-letter hit-boxes, offline `254.7 KiB` `MATX` search + `409.3 KiB` `MWBW` WBW gloss, Hifz heatmap, lossless-guarded `192 px/em` anti-JBIG2 verification (`0.8–5.3 ms` steady frame times, `8/8` `G1`–`G10` gates). `kfqpc_v1` stays larger than `WOFF2` because anti-JBIG2 & whole-glyph XOR parity intentionally preserve `555,985` lossless masters. |
+| **`quran.ws` (`QVP1`/`QVL1`)** | Pre-vectorized fixed-page strokes + DOM/Canvas | `90.89 MiB` raw `604` `.qvp` + `.qvl` (`full_pages`) | Per-page `< 50 ms` HTTP fetch | Fast single-page load, exact calligraphy & letter hit-boxes, but locked to one fixed Madani layout without multi-style/multi-Riwayah vector shaping or GPU Slug curves. |
+| **`quran.com` (`QCF v1/v2/v4`)** | 604 per-page `WOFF2` PUA fonts + browser HarfBuzz/Skia text shaping | Smaller whole-edition `WOFF2` (`~10–15 MB` v1 reported) via native CFF subroutines | Per-page font `< 50 ms` | Smaller total static font bytes for QCF PUA than lossless `MAG4` `kfqpc_v1`, but depends on OS/browser font rasterizers and lacks cross-engine stroke splitting, offline `MATX`/`MWBW` packs, or unified GPU zoom shaders. |
+| **`DigitalKhatt`** | TypeScript HarfBuzz/WASM shaper + Canvas2D variable `SCLX` fonts | Full `.otf`/WASM payloads at runtime | Fast web shaper startup | Best open-source web dynamic justification (`SCLX`), which MIDAD matches cleanly in compiled Class B `dk_madina_v2` (`2.14 MiB` layout+glyphs) without bundling a runtime HarfBuzz WASM shaper. |
+| **`QuranApp-Atlas` / `mprea` / OpenType Apps** | Raw `.ttf`/`.otf` fonts + HarfBuzz/Android `Canvas.drawText` | Uncompressed font bundles + runtime shaping overhead | Fast native text, slower rich layout | Simple Android integration, but lacks geometric cut-ligature Tajweed splits, cross-Juz vector artwork shards, and resolution-independent GPU bezier shaders. |

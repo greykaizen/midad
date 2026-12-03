@@ -61,11 +61,27 @@ class MidadLayoutAndSvgTest {
             val glyphs: MidadGlyphTable
             val page: MidadPage
             if (juzFile.exists()) {
-                val master = MidadPackCodec.decodeMag1(mdir.resolve("master_atoms.midad").readBytes())
-                val archive = MidadPackCodec.decodeMjuz(juzFile.readBytes())
+                val zdictFile = mdir.resolve("atoms.zdict")
+                val zdict = if (zdictFile.exists()) zdictFile.readBytes() else null
+                val coreFile = mdir.resolve("core_masters.midad")
+                val master = if (coreFile.exists()) {
+                    MidadPackCodec.decodeMag4(coreFile.readBytes(), dictBytes = zdict)
+                } else {
+                    MidadPackCodec.decodeMag1(mdir.resolve("master_atoms.midad").readBytes())
+                }
+                val archive = MidadPackCodec.decodeMjuz(juzFile.readBytes(), zdict)
                 val pair = archive.pages[1]!!
                 page = MidadPackCodec.decodeMap2(pair.first, runs)
-                glyphs = MidadPackCodec.decodeMag3(pair.second, master.atoms)
+                glyphs = if (pair.second[3] == '4'.code.toByte()) {
+                    MidadPackCodec.decodeMag4(
+                        pair.second,
+                        sharedBank = master.atomBank,
+                        localBank = archive.localAtomBank,
+                        dictBytes = zdict,
+                    )
+                } else {
+                    MidadPackCodec.decodeMag3(pair.second, master.atoms)
+                }
             } else {
                 val pagedGlyphs = mdir.resolve("pages/p001.glyphs.midad")
                 glyphs = MidadPackCodec.decodeMag1((if (pagedGlyphs.exists()) pagedGlyphs else mdir.resolve("glyphs.midad")).readBytes())

@@ -13,10 +13,10 @@ Tracks every calligraphy font, Mushaf layout, Riwayah (transmission), and study 
 | `dk_madina_v2` | Digital Khatt V2 (`SCLX` 50..200) | Uthmani / Hafs | 604p × 15L | Class B Var | **Compiled (v3 + `SLG1`)** |
 | `dk_madina_v1` | Digital Khatt V1 (1405H layout) | Uthmani / Hafs | 604p × 15L | Class B Var | Deferred (post-v3) |
 | `dk_old_madina` | Old Madina (1995 Calligraphic) | Uthmani / Hafs | 604p × 15L | Class B | **Compiled (v3)** |
-| `madani_1441` | `quran.ws` Madani 1441H | Uthmani / Hafs | 604p × 15L | Class A (`MJUZ` JBIG2) | **Compiled (604p v3)** |
-| `kfqpc_v1` | King Fahd V1 (1405H) | Uthmani / Hafs | 604p × 15L | Class C (`MJUZ` JBIG2) | **Compiled (604p v3)** |
-| `kfqpc_v2` | King Fahd V2 (1421H Classic Green) | Uthmani / Hafs | 604p × 15L | Class C PUA | Deferred (post-v3) |
-| `kfqpc_v4` | King Fahd V4 (1441H COLR Tajweed) | Uthmani / Hafs | 604p × 15L | Class C (`MJUZ` JBIG2) | **Compiled (604p v3)** |
+| `madani_1441` | `quran.ws` Madani 1441H | Uthmani / Hafs | 604p × 15L | Class A (`MIDAD4` + `QVL4`) | **Compiled (604p v4)** |
+| `kfqpc_v1` | King Fahd V1 (1405H) | Uthmani / Hafs | 604p × 15L | Class C (`MIDAD4`) | **Compiled (604p v4)** |
+| `kfqpc_v2` | King Fahd V2 (1421H Classic Green) | Uthmani / Hafs | 604p × 15L | Class C PUA | Deferred (post-v4) |
+| `kfqpc_v4` | King Fahd V4 (1441H COLR Tajweed) | Uthmani / Hafs | 604p × 15L | Class C (`MIDAD4`) | **Compiled (604p v4)** |
 | `mushaf_qatar` | Mushaf Qatar | Uthmani / Hafs | 604p × 15L | Class B | Deferred (post-v3) |
 | `amiri_quran` | Amiri Quran (Classical Cairo) | Uthmani / Hafs | Ayah Flow | Class B | **Compiled (v3)** |
 | `amiri_quran_colored` | Amiri Quran Colored (Cairo COLR Print) | Uthmani / Hafs | Ayah Flow | Class B COLR | **Compiled (v3)** |

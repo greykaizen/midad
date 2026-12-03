@@ -8,6 +8,7 @@ from midad_compile.verify_gates import (
     verify_gate_g5,
     verify_gate_g6,
     verify_gate_g9,
+    verify_gate_g10,
 )
 
 
@@ -79,3 +80,15 @@ def test_gate_g9_topological_euler_ijam_and_hausdorff():
             assert info["eulerOk"] is True
         else:
             assert info["maxHausdorffUpm"] <= 0.35, fid
+
+
+def test_gate_g10_sacred_text_xor_and_v4_study_packs():
+    res = verify_gate_g10()
+    assert res["kfqpc_v1_604p"]["pages"] == 604
+    assert res["kfqpc_v1_604p"]["maxCoreErrPct"] <= 0.05
+    assert res["kfqpc_v4_604p"]["pages"] == 604
+    assert res["kfqpc_v4_604p"]["maxCoreErrPct"] <= 0.05
+    assert res["madani_1441_qvl4"]["pages"] == 604
+    assert res["madani_1441_qvl4"]["letters"] >= 320000
+    assert res["matxSearch"]["ayahs"] == 6236
+    assert res["mwbwEn"]["verses"] == 6236

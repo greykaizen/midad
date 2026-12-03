@@ -503,6 +503,15 @@ def decode_mag_any(
     *,
     eager_reconstruct: bool = True,
 ) -> DecodedMag1:
+    if data[:4] == b"MAG4":
+        from .v4_codec import decode_mag4
+
+        return decode_mag4(
+            data,
+            shared_atoms=shared_atoms,
+            dict_bytes=dict_bytes,
+            eager_reconstruct=eager_reconstruct,
+        )
     if data[:4] == b"MAG3":
         from .v3_codec import decode_mag3
 

@@ -1,7 +1,8 @@
 /**
- * Eric Lengyel Slug (2017) WebGL2 Quadratic Bezier Shader Renderer.
- * Evaluates exact resolution-independent winding numbers + anisotropic coverage
- * directly from `SLG1` curve/band DataTextures with zero polygon tessellation.
+ * MIDAD Unified WebGL2 Renderer:
+ * Pass 1: Background Clear + Anti-Aliased SDF Rounded Rects & Baseline Rules (`sdfProg`)
+ * Pass 2: Eric Lengyel Slug (2017) Exact Quadratic Bezier Winding Shader (`prog`)
+ * Both passes share GPU `uCamera = (panX, panY, zoom)` for 0 ms relayout pinch-zoom & pan.
  */
 
 export interface SlugHandleLike {
@@ -20,19 +21,89 @@ export interface SlugHandleLike {
   readonly atomVStarts: Int32Array;
 }
 
+export interface CameraTransform {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
 const TEX_W = 4096;
+
+const SDF_VERT_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec4 aRect;   // rect: (x, y, x+w, y+h); rule: (x1, y1, x2, y2)
+layout(location = 2) in vec2 aMeta;   // x: radius or strokeW, y: 0=rect 1=rule
+layout(location = 3) in vec4 aColor;
+
+uniform vec2 uViewport;
+uniform vec3 uCamera; // panX, panY, zoom
+
+out vec2 vScenePos;
+flat out vec4 vRect;
+flat out vec2 vMeta;
+flat out vec4 vColor;
+
+void main() {
+  vec2 bMin = min(aRect.xy, aRect.zw);
+  vec2 bMax = max(aRect.xy, aRect.zw);
+  float pad = (aMeta.y > 0.5 ? aMeta.x * 0.5 + 2.0 : 2.0) / max(0.05, uCamera.z);
+  vec2 scenePt = mix(bMin - vec2(pad), bMax + vec2(pad), aCorner);
+  vec2 px = scenePt * uCamera.z + uCamera.xy;
+  vec2 ndc = (px / uViewport) * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  vScenePos = scenePt;
+  vRect = aRect;
+  vMeta = aMeta;
+  vColor = aColor;
+}
+`;
+
+const SDF_FRAG_SRC = `#version 300 es
+precision highp float;
+
+uniform vec3 uCamera;
+
+in vec2 vScenePos;
+flat in vec4 vRect;
+flat in vec2 vMeta;
+flat in vec4 vColor;
+
+out vec4 fragColor;
+
+void main() {
+  float d;
+  if (vMeta.y < 0.5) {
+    vec2 center = 0.5 * (vRect.xy + vRect.zw);
+    vec2 halfExt = 0.5 * (vRect.zw - vRect.xy);
+    float r = min(vMeta.x, min(halfExt.x, halfExt.y));
+    vec2 q = abs(vScenePos - center) - halfExt + vec2(r);
+    d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+  } else {
+    vec2 pa = vScenePos - vRect.xy;
+    vec2 ba = vRect.zw - vRect.xy;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    d = length(pa - ba * h) - 0.5 * vMeta.x;
+  }
+  float cov = clamp(0.5 - d * uCamera.z, 0.0, 1.0);
+  if (cov <= 0.004) discard;
+  fragColor = vec4(vColor.rgb, vColor.a * cov);
+}
+`;
 
 const VERT_SRC = `#version 300 es
 precision highp float;
 precision highp int;
 
 layout(location = 0) in vec2 aCorner;      // [0..1] unit quad
-layout(location = 1) in vec4 aDstBox;      // (x, y, scaleX, scaleY) in CSS px
+layout(location = 1) in vec4 aDstBox;      // (x, y, scaleX, scaleY) in scene px
 layout(location = 2) in vec2 aAtomSize;    // (w, h) in font units
 layout(location = 3) in uvec4 aBandInfo;   // (hStart, hBands, vStart, vBands)
-layout(location = 4) in vec4 aColor;       // premultiplied RGBA
+layout(location = 4) in vec4 aColor;       // RGBA
 
 uniform vec2 uViewport;
+uniform vec3 uCamera; // panX, panY, zoom
 
 out vec2 vAtomPos;
 flat out vec2 vAtomSize;
@@ -40,11 +111,13 @@ flat out uvec4 vBandInfo;
 flat out vec4 vColor;
 
 void main() {
-  // Expand quad slightly by 1.5 CSS pixels on each side so AA pixels at bbox edges never clip
-  float padX = 1.5 / max(1e-4, aDstBox.z);
-  float padY = 1.5 / max(1e-4, aDstBox.w);
+  float effSx = max(1e-4, aDstBox.z * uCamera.z);
+  float effSy = max(1e-4, aDstBox.w * uCamera.z);
+  float padX = 1.5 / effSx;
+  float padY = 1.5 / effSy;
   vec2 localPt = mix(vec2(-padX, -padY), aAtomSize + vec2(padX, padY), aCorner);
-  vec2 px = aDstBox.xy + localPt * aDstBox.zw;
+  vec2 scenePt = aDstBox.xy + localPt * aDstBox.zw;
+  vec2 px = scenePt * uCamera.z + uCamera.xy;
   vec2 ndc = (px / uViewport) * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
   vAtomPos = localPt;
@@ -182,7 +255,6 @@ void main() {
     }
   }
 
-  // Combine directional winding coverage under non-zero winding rule
   float denom = max(xwgt + ywgt, 1e-4);
   float cov = clamp((abs(xcov) * xwgt + abs(ycov) * ywgt) / denom, 0.0, 1.0);
   cov = clamp(max(cov, 0.5 * (clamp(abs(xcov), 0.0, 1.0) + clamp(abs(ycov), 0.0, 1.0))), 0.0, 1.0);
@@ -238,57 +310,98 @@ export class WebGL2SlugRenderer {
   private prog: WebGLProgram;
   private vao: WebGLVertexArrayObject;
   private instBuf: WebGLBuffer;
+  private sdfProg: WebGLProgram;
+  private sdfVao: WebGLVertexArrayObject;
+  private sdfInstBuf: WebGLBuffer;
   private texCache = new Map<string, GpuPackTextures>();
+
   private uViewportLoc: WebGLUniformLocation | null;
+  private uCameraLoc: WebGLUniformLocation | null;
   private uStemWeightLoc: WebGLUniformLocation | null;
   private uGrainLoc: WebGLUniformLocation | null;
   private uCurveTexLoc: WebGLUniformLocation | null;
   private uHeaderTexLoc: WebGLUniformLocation | null;
   private uRefTexLoc: WebGLUniformLocation | null;
 
+  private uSdfViewportLoc: WebGLUniformLocation | null;
+  private uSdfCameraLoc: WebGLUniformLocation | null;
+
   private instCapacity = 0;
   private instArrayBuf: ArrayBuffer = new ArrayBuffer(0);
   private instF32: Float32Array = new Float32Array(0);
   private instU32: Uint32Array = new Uint32Array(0);
 
+  private sdfCapacity = 0;
+  private sdfF32: Float32Array = new Float32Array(0);
+
+  private lastBgRgba: [number, number, number, number] = [1, 1, 1, 1];
+  private lastSdfCount = 0;
+  private lastAtomCount = 0;
+
   constructor(private canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: false });
     if (!gl) throw new Error("WebGL2 unavailable in this browser/GPU context");
     this.gl = gl;
+
+    const quadBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+
+    // 1. Slug Quadratic Bezier Program
     this.prog = this.compileProgram(VERT_SRC, FRAG_SRC);
     this.uViewportLoc = gl.getUniformLocation(this.prog, "uViewport");
+    this.uCameraLoc = gl.getUniformLocation(this.prog, "uCamera");
     this.uStemWeightLoc = gl.getUniformLocation(this.prog, "uStemWeight");
     this.uGrainLoc = gl.getUniformLocation(this.prog, "uGrain");
     this.uCurveTexLoc = gl.getUniformLocation(this.prog, "uCurveTex");
     this.uHeaderTexLoc = gl.getUniformLocation(this.prog, "uHeaderTex");
     this.uRefTexLoc = gl.getUniformLocation(this.prog, "uRefTex");
+
     this.vao = gl.createVertexArray()!;
     this.instBuf = gl.createBuffer()!;
-
     gl.bindVertexArray(this.vao);
-    const quadBuf = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
-    const stride = 64; // 16 * 4 bytes per instance
+    const stride = 64;
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
     gl.vertexAttribDivisor(1, 1);
-
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 16);
     gl.vertexAttribDivisor(2, 1);
-
     gl.enableVertexAttribArray(3);
     gl.vertexAttribIPointer(3, 4, gl.UNSIGNED_INT, stride, 24);
     gl.vertexAttribDivisor(3, 1);
-
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 4, gl.FLOAT, false, stride, 40);
     gl.vertexAttribDivisor(4, 1);
+
+    // 2. Unified SDF Rect / Rule Program
+    this.sdfProg = this.compileProgram(SDF_VERT_SRC, SDF_FRAG_SRC);
+    this.uSdfViewportLoc = gl.getUniformLocation(this.sdfProg, "uViewport");
+    this.uSdfCameraLoc = gl.getUniformLocation(this.sdfProg, "uCamera");
+
+    this.sdfVao = gl.createVertexArray()!;
+    this.sdfInstBuf = gl.createBuffer()!;
+    gl.bindVertexArray(this.sdfVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sdfInstBuf);
+    const sdfStride = 40; // 10 floats
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, sdfStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, sdfStride, 16);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, sdfStride, 24);
+    gl.vertexAttribDivisor(3, 1);
 
     gl.bindVertexArray(null);
   }
@@ -320,7 +433,6 @@ export class WebGL2SlugRenderer {
     if (this.texCache.has(key)) return;
     const gl = this.gl;
 
-    // 1. Curve Texture (2 RGBA32F texels per curve)
     const cTexels = Math.max(2, slug.curveCount * 2);
     const cRows = Math.max(1, Math.ceil(cTexels / TEX_W));
     const cData = new Float32Array(TEX_W * cRows * 4);
@@ -342,7 +454,6 @@ export class WebGL2SlugRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, TEX_W, cRows, 0, gl.RGBA, gl.FLOAT, cData);
 
-    // 2. Band Header Texture (RG32UI)
     const hRows = Math.max(1, Math.ceil(Math.max(1, slug.bandHeaderCount) / TEX_W));
     const hData = new Uint32Array(TEX_W * hRows * 2);
     for (let i = 0; i < slug.bandHeaderCount; i++) {
@@ -357,7 +468,6 @@ export class WebGL2SlugRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32UI, TEX_W, hRows, 0, gl.RG_INTEGER, gl.UNSIGNED_INT, hData);
 
-    // 3. Band Curve Refs Texture (R32UI)
     const rLen = slug.bandRefs.length;
     const rRows = Math.max(1, Math.ceil(Math.max(1, rLen) / TEX_W));
     const rData = new Uint32Array(TEX_W * rRows);
@@ -381,22 +491,21 @@ export class WebGL2SlugRenderer {
     this.instU32 = new Uint32Array(this.instArrayBuf);
   }
 
-  renderArena(
-    packKey: string,
+  private ensureSdfCapacity(count: number) {
+    if (count <= this.sdfCapacity) return;
+    this.sdfCapacity = Math.max(count, Math.max(64, this.sdfCapacity * 2));
+    this.sdfF32 = new Float32Array(this.sdfCapacity * 10);
+  }
+
+  private issueDrawPasses(
+    gpu: GpuPackTextures,
     viewportW: number,
     viewportH: number,
     dpr: number,
-    arena: {
-      atomCount: number;
-      atomIds: Int32Array;
-      atomTransforms: Float32Array;
-      atomColors: Int32Array;
-    },
-    stemWeight = 0.0,
-    grain = 0.0
-  ): { renderedAtoms: number; uploadMs: number; drawMs: number } {
-    const gpu = this.texCache.get(packKey);
-    if (!gpu) return { renderedAtoms: 0, uploadMs: 0, drawMs: 0 };
+    stemWeight: number,
+    grain: number,
+    camera: CameraTransform
+  ) {
     const gl = this.gl;
     const targetW = Math.ceil(viewportW * dpr);
     const targetH = Math.ceil(viewportH * dpr);
@@ -408,154 +517,191 @@ export class WebGL2SlugRenderer {
     }
 
     gl.viewport(0, 0, targetW, targetH);
-    gl.clearColor(0, 0, 0, 0);
+    const [br, bg, bb, ba] = this.lastBgRgba;
+    gl.clearColor(br, bg, bb, ba);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const total = arena.atomCount;
-    if (total <= 0) return { renderedAtoms: 0, uploadMs: 0, drawMs: 0 };
-
-    const tUp0 = performance.now();
-    this.ensureInstCapacity(total);
-    const f32 = this.instF32;
-    const u32 = this.instU32;
-    const sl = gpu.slug;
-    const atomIds = arena.atomIds;
-    const xforms = arena.atomTransforms;
-    const colors = arena.atomColors;
-    const maxAtom = sl.atomCount;
-    let validCount = 0;
-
-    for (let i = 0; i < total; i++) {
-      const atomIdx = atomIds[i];
-      if (atomIdx < 0 || atomIdx >= maxAtom) continue;
-      const to = i * 8;
-      const alpha = xforms[to + 6];
-      if (alpha <= 0.004) continue;
-      const fo = validCount * 16;
-      f32[fo + 0] = xforms[to + 0];
-      f32[fo + 1] = xforms[to + 1];
-      f32[fo + 2] = xforms[to + 4];
-      f32[fo + 3] = xforms[to + 5];
-      f32[fo + 4] = sl.atomWidths[atomIdx];
-      f32[fo + 5] = sl.atomHeights[atomIdx];
-      u32[fo + 6] = sl.atomHStarts[atomIdx];
-      u32[fo + 7] = sl.atomHBands[atomIdx];
-      u32[fo + 8] = sl.atomVStarts[atomIdx];
-      u32[fo + 9] = sl.atomVBands[atomIdx];
-      const argb = colors[i];
-      f32[fo + 10] = ((argb >> 16) & 0xff) * (1 / 255);
-      f32[fo + 11] = ((argb >> 8) & 0xff) * (1 / 255);
-      f32[fo + 12] = (argb & 0xff) * (1 / 255);
-      f32[fo + 13] = (((argb >>> 24) & 0xff) * (1 / 255)) * alpha;
-      validCount++;
-    }
-    if (validCount === 0) return { renderedAtoms: 0, uploadMs: performance.now() - tUp0, drawMs: 0 };
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, this.instF32.subarray(0, validCount * 16), gl.DYNAMIC_DRAW);
-    const tDraw0 = performance.now();
-
-    gl.useProgram(this.prog);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-    gl.uniform2f(this.uViewportLoc, viewportW, viewportH);
-    gl.uniform1f(this.uStemWeightLoc, stemWeight);
-    gl.uniform1f(this.uGrainLoc, grain);
+    if (this.lastSdfCount > 0) {
+      gl.useProgram(this.sdfProg);
+      gl.uniform2f(this.uSdfViewportLoc, viewportW, viewportH);
+      gl.uniform3f(this.uSdfCameraLoc, camera.panX, camera.panY, camera.zoom);
+      gl.bindVertexArray(this.sdfVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lastSdfCount);
+    }
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.curveTex);
-    gl.uniform1i(this.uCurveTexLoc, 0);
+    if (this.lastAtomCount > 0) {
+      gl.useProgram(this.prog);
+      gl.uniform2f(this.uViewportLoc, viewportW, viewportH);
+      gl.uniform3f(this.uCameraLoc, camera.panX, camera.panY, camera.zoom);
+      gl.uniform1f(this.uStemWeightLoc, stemWeight);
+      gl.uniform1f(this.uGrainLoc, grain);
 
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.headerTex);
-    gl.uniform1i(this.uHeaderTexLoc, 1);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.curveTex);
+      gl.uniform1i(this.uCurveTexLoc, 0);
 
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.refTex);
-    gl.uniform1i(this.uRefTexLoc, 2);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.headerTex);
+      gl.uniform1i(this.uHeaderTexLoc, 1);
 
-    gl.bindVertexArray(this.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, validCount);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.refTex);
+      gl.uniform1i(this.uRefTexLoc, 2);
+
+      gl.bindVertexArray(this.vao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lastAtomCount);
+    }
     gl.bindVertexArray(null);
-    const tDraw1 = performance.now();
-    return { renderedAtoms: validCount, uploadMs: tDraw0 - tUp0, drawMs: tDraw1 - tDraw0 };
   }
 
-  renderInstances(
+  /** Zero-upload, zero-layout GPU redraw when panning or pinch-zooming via uCamera uniform. */
+  renderCameraOnly(
     packKey: string,
     viewportW: number,
     viewportH: number,
     dpr: number,
-    instances: Array<[number, number, number, number, number, number, string]>,
-    stemWeight = 0.0,
-    grain = 0.0
-  ) {
+    stemWeight: number,
+    grain: number,
+    camera: CameraTransform
+  ): number {
     const gpu = this.texCache.get(packKey);
-    if (!gpu) return;
+    if (!gpu) return 0;
+    const t0 = performance.now();
+    this.issueDrawPasses(gpu, viewportW, viewportH, dpr, stemWeight, grain, camera);
+    return performance.now() - t0;
+  }
+
+  renderArena(
+    packKey: string,
+    viewportW: number,
+    viewportH: number,
+    dpr: number,
+    arena: {
+      backgroundArgb?: number;
+      rectCount?: number;
+      rectCoords?: Float32Array;
+      rectColors?: Int32Array;
+      ruleCount?: number;
+      ruleCoords?: Float32Array;
+      ruleColors?: Int32Array;
+      atomCount: number;
+      atomIds: Int32Array;
+      atomTransforms: Float32Array;
+      atomColors: Int32Array;
+    },
+    stemWeight = 0.0,
+    grain = 0.0,
+    camera: CameraTransform = { panX: 0, panY: 0, zoom: 1 }
+  ): { renderedAtoms: number; sdfCount: number; uploadMs: number; drawMs: number } {
+    const gpu = this.texCache.get(packKey);
+    if (!gpu) return { renderedAtoms: 0, sdfCount: 0, uploadMs: 0, drawMs: 0 };
     const gl = this.gl;
-    this.canvas.style.width = `${Math.ceil(viewportW)}px`;
-    this.canvas.style.height = `${Math.ceil(viewportH)}px`;
-    this.canvas.width = Math.ceil(viewportW * dpr);
-    this.canvas.height = Math.ceil(viewportH * dpr);
 
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    if (instances.length === 0) return;
+    const bgArgb = arena.backgroundArgb ?? 0xffffffff;
+    this.lastBgRgba = [
+      ((bgArgb >> 16) & 0xff) * (1 / 255),
+      ((bgArgb >> 8) & 0xff) * (1 / 255),
+      (bgArgb & 0xff) * (1 / 255),
+      ((bgArgb >>> 24) & 0xff) * (1 / 255),
+    ];
 
-    const buf = new ArrayBuffer(instances.length * 64);
-    const f32 = new Float32Array(buf);
-    const u32 = new Uint32Array(buf);
-    const sl = gpu.slug;
-    let validCount = 0;
-
-    for (let i = 0; i < instances.length; i++) {
-      const [atomIdx, x, y, sx, sy, alpha, colCss] = instances[i];
-      if (atomIdx < 0 || atomIdx >= sl.atomCount || alpha <= 0.004) continue;
-      const fo = validCount * 16;
-      f32[fo + 0] = x;
-      f32[fo + 1] = y;
-      f32[fo + 2] = sx;
-      f32[fo + 3] = sy;
-      f32[fo + 4] = sl.atomWidths[atomIdx];
-      f32[fo + 5] = sl.atomHeights[atomIdx];
-      u32[fo + 6] = sl.atomHStarts[atomIdx];
-      u32[fo + 7] = sl.atomHBands[atomIdx];
-      u32[fo + 8] = sl.atomVStarts[atomIdx];
-      u32[fo + 9] = sl.atomVBands[atomIdx];
-      const [r, g, b, ca] = parseCssColorRgba(colCss);
-      f32[fo + 10] = r;
-      f32[fo + 11] = g;
-      f32[fo + 12] = b;
-      f32[fo + 13] = ca * alpha;
-      validCount++;
+    const tUp0 = performance.now();
+    const rCnt = arena.rectCount ?? 0;
+    const rlCnt = arena.ruleCount ?? 0;
+    const totSdf = rCnt + rlCnt;
+    this.lastSdfCount = totSdf;
+    if (totSdf > 0) {
+      this.ensureSdfCapacity(totSdf);
+      const sf = this.sdfF32;
+      let sp = 0;
+      const rc = arena.ruleCoords!;
+      const rcols = arena.ruleColors!;
+      for (let i = 0; i < rlCnt; i++) {
+        const io = i * 5;
+        const o = sp * 10;
+        sf[o] = rc[io];
+        sf[o + 1] = rc[io + 1];
+        sf[o + 2] = rc[io + 2];
+        sf[o + 3] = rc[io + 3];
+        sf[o + 4] = rc[io + 4];
+        sf[o + 5] = 1.0; // rule
+        const argb = rcols[i];
+        sf[o + 6] = ((argb >> 16) & 0xff) * (1 / 255);
+        sf[o + 7] = ((argb >> 8) & 0xff) * (1 / 255);
+        sf[o + 8] = (argb & 0xff) * (1 / 255);
+        sf[o + 9] = ((argb >>> 24) & 0xff) * (1 / 255);
+        sp++;
+      }
+      const bx = arena.rectCoords!;
+      const bcols = arena.rectColors!;
+      for (let i = 0; i < rCnt; i++) {
+        const io = i * 5;
+        const o = sp * 10;
+        sf[o] = bx[io];
+        sf[o + 1] = bx[io + 1];
+        sf[o + 2] = bx[io] + bx[io + 2];
+        sf[o + 3] = bx[io + 1] + bx[io + 3];
+        sf[o + 4] = bx[io + 4];
+        sf[o + 5] = 0.0; // rect
+        const argb = bcols[i];
+        sf[o + 6] = ((argb >> 16) & 0xff) * (1 / 255);
+        sf[o + 7] = ((argb >> 8) & 0xff) * (1 / 255);
+        sf[o + 8] = (argb & 0xff) * (1 / 255);
+        sf[o + 9] = ((argb >>> 24) & 0xff) * (1 / 255);
+        sp++;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.sdfInstBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, sf.subarray(0, totSdf * 10), gl.DYNAMIC_DRAW);
     }
-    if (validCount === 0) return;
 
-    gl.useProgram(this.prog);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    const total = arena.atomCount;
+    let validCount = 0;
+    if (total > 0) {
+      this.ensureInstCapacity(total);
+      const f32 = this.instF32;
+      const u32 = this.instU32;
+      const sl = gpu.slug;
+      const atomIds = arena.atomIds;
+      const xforms = arena.atomTransforms;
+      const colors = arena.atomColors;
+      const maxAtom = sl.atomCount;
 
-    gl.uniform2f(gl.getUniformLocation(this.prog, "uViewport"), viewportW, viewportH);
-    gl.uniform1f(gl.getUniformLocation(this.prog, "uStemWeight"), stemWeight);
-    gl.uniform1f(gl.getUniformLocation(this.prog, "uGrain"), grain);
+      for (let i = 0; i < total; i++) {
+        const atomIdx = atomIds[i];
+        if (atomIdx < 0 || atomIdx >= maxAtom) continue;
+        const to = i * 8;
+        const alpha = xforms[to + 6];
+        if (alpha <= 0.004) continue;
+        const fo = validCount * 16;
+        f32[fo + 0] = xforms[to + 0];
+        f32[fo + 1] = xforms[to + 1];
+        f32[fo + 2] = xforms[to + 4];
+        f32[fo + 3] = xforms[to + 5];
+        f32[fo + 4] = sl.atomWidths[atomIdx];
+        f32[fo + 5] = sl.atomHeights[atomIdx];
+        u32[fo + 6] = sl.atomHStarts[atomIdx];
+        u32[fo + 7] = sl.atomHBands[atomIdx];
+        u32[fo + 8] = sl.atomVStarts[atomIdx];
+        u32[fo + 9] = sl.atomVBands[atomIdx];
+        const argb = colors[i];
+        f32[fo + 10] = ((argb >> 16) & 0xff) * (1 / 255);
+        f32[fo + 11] = ((argb >> 8) & 0xff) * (1 / 255);
+        f32[fo + 12] = (argb & 0xff) * (1 / 255);
+        f32[fo + 13] = ((argb >>> 24) & 0xff) * (1 / 255) * alpha;
+        validCount++;
+      }
+      if (validCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, this.instF32.subarray(0, validCount * 16), gl.DYNAMIC_DRAW);
+      }
+    }
+    this.lastAtomCount = validCount;
+    const tDraw0 = performance.now();
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.curveTex);
-    gl.uniform1i(gl.getUniformLocation(this.prog, "uCurveTex"), 0);
-
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.headerTex);
-    gl.uniform1i(gl.getUniformLocation(this.prog, "uHeaderTex"), 1);
-
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.refTex);
-    gl.uniform1i(gl.getUniformLocation(this.prog, "uRefTex"), 2);
-
-    gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, buf.slice(0, validCount * 64), gl.DYNAMIC_DRAW);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, validCount);
-    gl.bindVertexArray(null);
+    this.issueDrawPasses(gpu, viewportW, viewportH, dpr, stemWeight, grain, camera);
+    const tDraw1 = performance.now();
+    return { renderedAtoms: validCount, sdfCount: totSdf, uploadMs: tDraw0 - tUp0, drawMs: tDraw1 - tDraw0 };
   }
 }

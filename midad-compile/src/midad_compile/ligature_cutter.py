@@ -532,12 +532,21 @@ def _classify_island_kind(
         return ATOM_WAQF
     if is_mark:
         return ATOM_HARAKAT
+    aspect = w / max(1e-3, h)
+    max_dim = max(w, h)
+    # Multi-island glyph: small satellites vs main letter body
     if island_count > 1 and hole_count == 0 and abs_area < 0.20 * largest_area and abs_area < (0.095 * upem) ** 2:
-        aspect = w / max(1e-3, h)
         if 0.35 <= aspect <= 2.6:
             return ATOM_DOT
     if island_count > 1 and abs_area < 0.28 * largest_area and abs_area < (0.16 * upem) ** 2:
         return ATOM_HARAKAT
+    # Single-island COLR / QVP1 glyph: dots & marks arrive as standalone paths
+    if island_count == 1:
+        if hole_count == 0 and abs_area < (0.072 * upem) ** 2 and max_dim <= 0.135 * upem:
+            if 0.38 <= aspect <= 2.4:
+                return ATOM_DOT
+        if abs_area < (0.115 * upem) ** 2 and max_dim <= 0.23 * upem:
+            return ATOM_HARAKAT
     return ATOM_BASE
 
 

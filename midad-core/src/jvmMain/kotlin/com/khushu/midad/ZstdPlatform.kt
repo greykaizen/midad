@@ -13,6 +13,17 @@ actual fun zstdDecompressPlatform(bytes: ByteArray): ByteArray {
     return ZstdInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
 }
 
+actual fun zstdDecompressWithDictPlatform(bytes: ByteArray, dictBytes: ByteArray?): ByteArray {
+    if (dictBytes == null || dictBytes.isEmpty()) return zstdDecompressPlatform(bytes)
+    val size = Zstd.getFrameContentSize(bytes)
+    if (size > 0 && size <= Int.MAX_VALUE) {
+        val dst = ByteArray(size.toInt())
+        val n = Zstd.decompressUsingDict(dst, 0, bytes, 0, bytes.size, dictBytes)
+        return if (n == dst.size.toLong()) dst else dst.copyOf(n.toInt())
+    }
+    return ZstdInputStream(ByteArrayInputStream(bytes)).apply { setDict(dictBytes) }.use { it.readBytes() }
+}
+
 actual fun loadBundledMst2Platform(scriptCode: String): ByteArray? {
     val direct = File("packs/scripts/$scriptCode.mst2")
     if (direct.isFile) return direct.readBytes()

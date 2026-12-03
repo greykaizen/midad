@@ -139,10 +139,15 @@ def _iter_mushaf_pages(
 ):
     """Yield (page_no, page_dict, page_mag) across either v2 pages/ or v3 juz30 MJUZ archives."""
     juz_dir = mdir / "juz"
+    zdict_file = mdir / "atoms.zdict"
+    dict_bytes = zdict_file.read_bytes() if zdict_file.exists() else None
+    core_file = mdir / "core_masters.midad"
     master_file = mdir / "master_atoms.midad"
     shared_atoms = None
-    if master_file.exists():
-        shared_atoms = decode_mag_any(master_file.read_bytes(), eager_reconstruct=False).atoms
+    if core_file.exists():
+        shared_atoms = decode_mag_any(core_file.read_bytes(), dict_bytes=dict_bytes, eager_reconstruct=False).atoms
+    elif master_file.exists():
+        shared_atoms = decode_mag_any(master_file.read_bytes(), dict_bytes=dict_bytes, eager_reconstruct=False).atoms
     shared_mag = None
     if (mdir / "glyphs.midad").exists():
         shared_mag = decode_mag_any(
@@ -153,20 +158,35 @@ def _iter_mushaf_pages(
 
     if juz_dir.exists() and any(juz_dir.glob("juz*.mjuz")):
         from .v3_codec import decode_mjuz
+        from .v4_codec import decode_mag4, decode_mjuz_v4
 
-        entries: list[tuple[int, bytes, bytes]] = []
+        entries: list[tuple[int, bytes, bytes, list | None, bytes | None]] = []
         for jf in sorted(juz_dir.glob("juz*.mjuz")):
-            for pno, (mp_b, mg_b) in decode_mjuz(jf.read_bytes()).items():
-                if page_nums is None or pno in page_nums:
-                    entries.append((pno, mp_b, mg_b))
+            jb = jf.read_bytes()
+            if jb[4:6] == b"\x04\x00":
+                dec = decode_mjuz_v4(jb, dict_bytes=dict_bytes)
+                for pno, (mp_b, mg_b, qvl_b) in dec.pages.items():
+                    if page_nums is None or pno in page_nums:
+                        entries.append((pno, mp_b, mg_b, dec.local_atoms, qvl_b))
+            else:
+                for pno, (mp_b, mg_b) in decode_mjuz(jb).items():
+                    if page_nums is None or pno in page_nums:
+                        entries.append((pno, mp_b, mg_b, None, None))
         entries.sort(key=lambda x: x[0])
-        for pno, mp_b, mg_b in entries:
+        for pno, mp_b, mg_b, local_atoms, _qvl_b in entries:
             pg = decode_map_any(mp_b, mar_data=mar_data)
-            mg = (
-                decode_mag_any(mg_b, shared_atoms=shared_atoms, eager_reconstruct=eager_reconstruct)
-                if mg_b
-                else shared_mag
-            )
+            if mg_b[:4] == b"MAG4":
+                mg = decode_mag4(
+                    mg_b,
+                    shared_atoms=shared_atoms,
+                    local_bank_atoms=local_atoms,
+                    dict_bytes=dict_bytes,
+                    eager_reconstruct=eager_reconstruct,
+                )
+            elif mg_b:
+                mg = decode_mag_any(mg_b, shared_atoms=shared_atoms, eager_reconstruct=eager_reconstruct)
+            else:
+                mg = shared_mag
             assert mg is not None, f"Missing page glyph pack for {mdir.name} p{pno}"
             yield pno, pg, mg
         return
@@ -615,6 +635,206 @@ def verify_gate_g9(samples_per_font: int = 8) -> dict:
     return results
 
 
+def verify_gate_g10() -> dict:
+    """Gate G10: 604-page 192px/em Sacred-Text XOR parity (<=0.05%) + MATX/QVL4/MWBW study verification."""
+    import io
+    import tarfile
+    import midad_native
+    import uharfbuzz as hb
+    import zstandard as zstd
+    from .v4_codec import decode_matx, decode_mjuz_v4, decode_mwbw, decode_qvl4, normalize_arabic_search
+
+    _op_code = {"M": 0, "L": 1, "Q": 2, "C": 3, "Z": 4}
+
+    def flat(cmds: list[tuple]) -> tuple[bytes, list[float]]:
+        ops = bytearray()
+        co: list[float] = []
+        for c in cmds:
+            ops.append(_op_code[c[0]])
+            for v in c[1:]:
+                co.append(float(v))
+        return bytes(ops), co
+
+    pen = hb.DrawFuncs()
+    pen.set_move_to_func(lambda x, y, c: c.append(("M", float(x), -float(y))))
+    pen.set_line_to_func(lambda x, y, c: c.append(("L", float(x), -float(y))))
+    pen.set_quadratic_to_func(lambda cx, cy, x, y, c: c.append(("Q", float(cx), -float(cy), float(x), -float(y))))
+    pen.set_cubic_to_func(
+        lambda c1x, c1y, c2x, c2y, x, y, c: c.append(
+            ("C", float(c1x), -float(c1y), float(c2x), -float(c2y), float(x), -float(y))
+        )
+    )
+    pen.set_close_path_func(lambda c: c.append(("Z",)))
+
+    def scale_vtag(cmds: list[tuple], vtag: int) -> list[tuple]:
+        if vtag == 100 or not cmds:
+            return cmds
+        sx = (vtag - 1000) / 1000.0 if vtag >= 500 else vtag / 100.0
+        out = []
+        for c in cmds:
+            op = c[0]
+            if op in ("M", "L"):
+                out.append((op, c[1] * sx, c[2]))
+            elif op == "Q":
+                out.append(("Q", c[1] * sx, c[2], c[3] * sx, c[4]))
+            elif op == "C":
+                out.append(("C", c[1] * sx, c[2], c[3] * sx, c[4], c[5] * sx, c[6]))
+            else:
+                out.append(("Z",))
+        return out
+
+    def run_stream_check(batch_iter, tag: str) -> dict:
+        max_pct = 0.0
+        euler_ok = 0
+        checked = 0
+        buf: list = []
+        for item in batch_iter:
+            buf.append(item)
+            if len(buf) >= 3000:
+                res = midad_native.verify_raster_xor_batch(buf, 192.0)
+                checked += len(res)
+                for hard_err, tot_px, e_ok in res:
+                    pct = 100.0 * hard_err / max(1, tot_px)
+                    max_pct = max(max_pct, pct)
+                    assert pct <= 0.05, f"G10 {tag} pixel parity failed: {pct:.4f}% > 0.05%"
+                    if e_ok:
+                        euler_ok += 1
+                buf.clear()
+        if buf:
+            res = midad_native.verify_raster_xor_batch(buf, 192.0)
+            checked += len(res)
+            for hard_err, tot_px, e_ok in res:
+                pct = 100.0 * hard_err / max(1, tot_px)
+                max_pct = max(max_pct, pct)
+                assert pct <= 0.05, f"G10 {tag} pixel parity failed: {pct:.4f}% > 0.05%"
+                if e_ok:
+                    euler_ok += 1
+            buf.clear()
+        assert euler_ok == checked, f"G10 {tag} Euler mismatch: {checked - euler_ok} glyphs"
+        return {"checkedGlyphs": checked, "maxCoreErrPct": round(max_pct, 5), "eulerOk": True}
+
+    results: dict = {}
+
+    # 1. Exhaustive 604-page kfqpc_v1 vs qpc_page_pno.TTF
+    v1_dir = PACKS_DIR / "mushaf" / "kfqpc_v1"
+    if v1_dir.exists():
+        v1_root = FONTS_BY_ID["kfqpc_v1"].resolved_path()
+        v1_pages = 0
+
+        def _iter_v1():
+            nonlocal v1_pages
+            for pno, _pg, mg in _iter_mushaf_pages(v1_dir, eager_reconstruct=True):
+                v1_pages += 1
+                ttf_p = v1_root / f"qpc_page_{pno}.TTF"
+                khb = hb.Font(hb.Face(hb.Blob.from_file_path(str(ttf_p))))
+                kupem = float(khb.face.upem)
+                for g in mg.glyphs:
+                    if (g.native_gid >> 16) != pno or not g.commands:
+                        continue
+                    orig_cmds: list[tuple] = []
+                    khb.draw_glyph(g.native_gid & 0xFFFF, pen, orig_cmds)
+                    if not orig_cmds:
+                        continue
+                    orig_cmds = scale_vtag(orig_cmds, g.variant_tag)
+                    yield ([flat(orig_cmds)], [flat(g.commands)], list(g.bbox), kupem)
+
+        res_v1 = run_stream_check(_iter_v1(), "kfqpc_v1")
+        results["kfqpc_v1_604p"] = {"pages": v1_pages, **res_v1}
+
+    # 2. Exhaustive 604-page kfqpc_v4 vs qpc_v4_tajweed_by_page.tar.zst
+    v4_dir = PACKS_DIR / "mushaf" / "kfqpc_v4"
+    v4_tar = FONTS_BY_ID["kfqpc_v4"].resolved_path()
+    if v4_dir.exists() and v4_tar.exists():
+        v4_pages = 0
+
+        def _iter_v4():
+            nonlocal v4_pages
+            by_page_glyphs: dict[int, list] = {}
+            for pno, _pg, mg in _iter_mushaf_pages(v4_dir, eager_reconstruct=True):
+                by_page_glyphs[pno] = [g for g in mg.glyphs if (g.native_gid >> 16) == pno and g.commands]
+            v4_pages = len(by_page_glyphs)
+            dctx = zstd.ZstdDecompressor()
+            with v4_tar.open("rb") as fh, dctx.stream_reader(fh) as zr, tarfile.open(fileobj=zr, mode="r|*") as tf:
+                for m in tf:
+                    if not m.isfile() or not m.name.endswith(".ttf"):
+                        continue
+                    digits = "".join(ch for ch in Path(m.name).stem if ch.isdigit())
+                    if not digits:
+                        continue
+                    pno = int(digits)
+                    glist = by_page_glyphs.pop(pno, None)
+                    if not glist:
+                        continue
+                    ttf_bytes = tf.extractfile(m).read()
+                    khb = hb.Font(hb.Face(hb.Blob(ttf_bytes)))
+                    kupem = float(khb.face.upem)
+                    for g in glist:
+                        orig_cmds: list[tuple] = []
+                        khb.draw_glyph(g.native_gid & 0xFFFF, pen, orig_cmds)
+                        if not orig_cmds:
+                            continue
+                        orig_cmds = scale_vtag(orig_cmds, g.variant_tag)
+                        yield ([flat(orig_cmds)], [flat(g.commands)], list(g.bbox), kupem)
+
+        res_v4 = run_stream_check(_iter_v4(), "kfqpc_v4")
+        results["kfqpc_v4_604p"] = {"pages": v4_pages, **res_v4}
+
+    # 3. Exhaustive 604-page madani_1441 QVL4 letter coverage + sampled QVP1 XOR check
+    mad_dir = PACKS_DIR / "mushaf" / "madani_1441"
+    if mad_dir.exists() and (mad_dir / "juz" / "juz01.mjuz").exists():
+        zdict_f = mad_dir / "atoms.zdict"
+        db_b = zdict_f.read_bytes() if zdict_f.exists() else None
+        qvl_letters = 0
+        mad_pages = 0
+        for jf in sorted((mad_dir / "juz").glob("juz*.mjuz")):
+            jb = jf.read_bytes()
+            if jb[4:6] != b"\x04\x00":
+                continue
+            dec = decode_mjuz_v4(jb, dict_bytes=db_b)
+            for pno, (mp_b, _mg_b, qvl_b) in dec.pages.items():
+                mad_pages += 1
+                assert len(qvl_b) > 0, f"G10 missing QVL4 in madani_1441/p{pno:03d}"
+                mp = decode_map_any(mp_b)
+                ql = decode_qvl4(qvl_b)
+                qvl_letters += len(ql["letters"])
+                nw = len(mp["words"])
+                for lt in ql["letters"]:
+                    assert 0 <= lt["wordIdx"] < nw, f"G10 QVL4 wordIdx OOB in p{pno:03d}"
+                    assert lt["charLen"] >= 1
+        assert mad_pages == 604, f"G10 expected 604 madani_1441 pages, got {mad_pages}"
+        assert qvl_letters >= 320000, f"G10 expected >=320k QVL4 letters, got {qvl_letters}"
+        results["madani_1441_qvl4"] = {"pages": mad_pages, "letters": qvl_letters}
+
+    # 4. MATX Search Index & MWBW Word-by-Word Packs
+    matx_path = PACKS_DIR / "study" / "search.matx"
+    assert matx_path.exists(), "G10 missing packs/study/search.matx"
+    matx = decode_matx(matx_path.read_bytes())
+    assert len(matx["ayahMeta"]) == 6236
+    assert len(matx["roots"]) > 1500
+    queries = [
+        ("الحمد لله رب العالمين", (1, 2)),
+        ("الله لا اله الا هو الحي القيوم", (2, 255)),
+        ("قل هو الله احد", (112, 1)),
+        ("سبحان الذي اسرى بعبده ليلا", (17, 1)),
+        ("إنا أنزلناه في ليلة القدر", (97, 1)),
+    ]
+    for q_raw, expected_sa in queries:
+        qn = normalize_arabic_search(q_raw)
+        hits = [matx["ayahMeta"][i][:2] for i, txt in enumerate(matx["ayahTexts"]) if qn in txt]
+        assert expected_sa in hits, f"G10 MATX query {q_raw!r} missed {expected_sa}: hits={hits[:5]}"
+    assert len(matx["roots"].get(normalize_arabic_search("رحم"), [])) > 150
+    results["matxSearch"] = {"ayahs": len(matx["ayahMeta"]), "roots": len(matx["roots"]), "queriesOk": len(queries)}
+
+    mwbw_path = PACKS_DIR / "study" / "wbw_en.mwbw"
+    assert mwbw_path.exists(), "G10 missing packs/study/wbw_en.mwbw"
+    mwbw = decode_mwbw(mwbw_path.read_bytes())
+    assert len(mwbw["verses"]) == 6236
+    assert mwbw["verses"][1001][0][0] == "In (the) name"
+    results["mwbwEn"] = {"verses": len(mwbw["verses"]), "sample1001": mwbw["verses"][1001][0]}
+
+    return results
+
+
 def verify_all() -> dict:
     return {
         "G1": verify_gate_g1(),
@@ -624,6 +844,7 @@ def verify_all() -> dict:
         "G5": verify_gate_g5(),
         "G6": verify_gate_g6(),
         "G9": verify_gate_g9(),
+        "G10": verify_gate_g10(),
     }
 
 
