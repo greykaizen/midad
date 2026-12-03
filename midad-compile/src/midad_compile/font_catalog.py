@@ -11,9 +11,13 @@ WORKSPACE_ROOT = REPO_ROOT.parent
 ASSETS_DIR = REPO_ROOT / "assets"
 EXTERNAL_FONTS_DIR = ASSETS_DIR / "fonts_external"
 EXTERNAL_QVP_DIR = ASSETS_DIR / "qvp_external"
+EXTERNAL_QVP_FULL_DIR = EXTERNAL_QVP_DIR / "full_pages"
+EXTERNAL_RIWAYAT_DIR = ASSETS_DIR / "riwayat_external"
+EXTERNAL_STUDY_DIR = ASSETS_DIR / "study_external"
 
 KHUSHU_DATA_ARCHIVE = WORKSPACE_ROOT / "khushu-data-api" / "archive" / "inventory"
 KHUSHU_QURAN_CORE_DB = WORKSPACE_ROOT / "khushu-data-api" / "data" / "packs" / "quran-core.db"
+KHUSHU_AUDIO_DB = WORKSPACE_ROOT / "khushu-data-api" / "data" / "packs" / "audio.db"
 MPREA_QUL_DIR = WORKSPACE_ROOT / "mprea" / "data" / "qul"
 MPREA_RECOVERED_DIR = WORKSPACE_ROOT / "mprea" / "data" / "quran_recovered"
 
@@ -22,9 +26,9 @@ MPREA_RECOVERED_DIR = WORKSPACE_ROOT / "mprea" / "data" / "quran_recovered"
 class FontSpec:
     font_id: str
     display_name: str
-    tradition: Literal["uthmani", "indopak", "clean", "decorative"]
+    tradition: Literal["uthmani", "indopak", "clean", "riwayah", "decorative"]
     script_code: str
-    source_kind: Literal["local_archive", "http_file", "http_zip", "per_page_dir"]
+    source_kind: Literal["local_archive", "http_file", "http_zip", "per_page_dir", "http_per_page_ttf"]
     source_path_or_url: str
     filename: str
     zip_member: str | None = None
@@ -32,6 +36,8 @@ class FontSpec:
     line_height_multiplier: float = 1.75
     supports_tajweed: bool = True
     license_id: str = "OFL-1.1"
+    riwayah: str = "hafs"
+    redistributable: bool = True
     notes: str = ""
 
     def resolved_path(self) -> Path:
@@ -39,6 +45,8 @@ class FontSpec:
             return KHUSHU_DATA_ARCHIVE / self.source_path_or_url
         if self.source_kind == "per_page_dir":
             return KHUSHU_DATA_ARCHIVE / self.source_path_or_url
+        if self.source_kind == "http_per_page_ttf":
+            return EXTERNAL_FONTS_DIR / self.font_id
         return EXTERNAL_FONTS_DIR / self.filename
 
     def to_dict(self) -> dict:
@@ -243,7 +251,176 @@ FONT_CATALOG: tuple[FontSpec, ...] = (
         line_height_multiplier=1.76,
         supports_tajweed=True,
         license_id="LicenseRef-KFGQPC",
+        redistributable=False,
         notes="604 page COLR/CPAL official King Fahd 1441H Tajweed edition + passage runs",
+    ),
+    FontSpec(
+        font_id="kfqpc_v2",
+        display_name="King Fahd Complex V2 (1421H Classic Green)",
+        tradition="uthmani",
+        script_code="kfqpc_v2",
+        source_kind="http_per_page_ttf",
+        source_path_or_url="https://raw.githubusercontent.com/quran/quran.com-frontend-next/production/public/fonts/quran/hafs/v2/ttf/p{page}.ttf",
+        filename="p1.ttf",
+        scale_multiplier=1.0,
+        line_height_multiplier=1.76,
+        supports_tajweed=False,
+        license_id="LicenseRef-KFGQPC",
+        redistributable=False,
+        notes="604 page classic 1421H Madani PUA edition (same PUA word mapping as V4, crisp non-COLR)",
+    ),
+    FontSpec(
+        font_id="amiri_quran_colored",
+        display_name="Amiri Quran Colored (Cairo COLR Print)",
+        tradition="uthmani",
+        script_code="uthmani_unicode",
+        source_kind="http_file",
+        source_path_or_url="https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/fonts/amiri-quran-colored-org.otf",
+        filename="amiri-quran-colored-org.otf",
+        scale_multiplier=1.0,
+        line_height_multiplier=1.95,
+        supports_tajweed=True,
+        license_id="OFL-1.1",
+        notes="Khaled Hosny Amiri Quran COLR variant with colored classical Cairo ornaments",
+    ),
+    FontSpec(
+        font_id="kfgqpc_nastaleeq",
+        display_name="KFGQPC Nastaleeq (Madinah Subcontinent)",
+        tradition="indopak",
+        script_code="uthmani",
+        source_kind="http_file",
+        source_path_or_url="https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/fonts/hafs-nastaleeq-ver10-org.otf",
+        filename="hafs-nastaleeq-ver10-org.otf",
+        scale_multiplier=1.10,
+        line_height_multiplier=2.05,
+        supports_tajweed=True,
+        license_id="LicenseRef-KFGQPC",
+        redistributable=False,
+        notes="Official KFGQPC Nastaleeq calligraphy matching 15/16-line layouts",
+    ),
+    FontSpec(
+        font_id="pdms_saleem",
+        display_name="PDMS Saleem Quran Font (Classic IndoPak)",
+        tradition="indopak",
+        script_code="indopak_qul",
+        source_kind="http_file",
+        source_path_or_url="https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/fonts/pdms-saleem-quran-full-org.ttf",
+        filename="pdms-saleem-quran-full-org.ttf",
+        scale_multiplier=1.08,
+        line_height_multiplier=1.95,
+        supports_tajweed=True,
+        license_id="Freeware-PDMS",
+        redistributable=False,
+        notes="QUL layout #3 classic PDMS South Asian Quran Naskh/Nastaleeq",
+    ),
+    FontSpec(
+        font_id="al_qalam_taj",
+        display_name="Al-Qalam Quran Majeed 2 (Pakistani Bold)",
+        tradition="indopak",
+        script_code="indopak_qul",
+        source_kind="http_file",
+        source_path_or_url="https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/fonts/al-qalam-quran-majeed-2-org.ttf",
+        filename="al-qalam-quran-majeed-2-org.ttf",
+        scale_multiplier=1.12,
+        line_height_multiplier=2.05,
+        supports_tajweed=True,
+        license_id="Freeware-AlQalam",
+        redistributable=False,
+        notes="Abdul Majeed Khan GPOS-positioned bold IndoPak Quran font",
+    ),
+    FontSpec(
+        font_id="noor_e_huda",
+        display_name="Noor-e-Huda (South Asian Print)",
+        tradition="indopak",
+        script_code="imlaei_clean",
+        source_kind="http_file",
+        source_path_or_url="https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/fonts/noorehuda-org.ttf",
+        filename="noorehuda-org.ttf",
+        scale_multiplier=1.10,
+        line_height_multiplier=2.0,
+        supports_tajweed=False,
+        license_id="Freeware-Noorehidayat",
+        redistributable=False,
+        notes="Widely printed South Asian digital Quran font (clean 0-missing-glyph print)",
+    ),
+    FontSpec(
+        font_id="lpmq_indonesia",
+        display_name="LPMQ Isep Misbah (Mushaf Standar Indonesia)",
+        tradition="indopak",
+        script_code="uthmani",
+        source_kind="http_file",
+        source_path_or_url="https://raw.githubusercontent.com/Difan96/LPMQ/main/LPMQ%20Isep%20Misbah.ttf",
+        filename="LPMQ_Isep_Misbah.ttf",
+        scale_multiplier=1.02,
+        line_height_multiplier=1.90,
+        supports_tajweed=True,
+        license_id="OFL-LPMQ",
+        redistributable=True,
+        notes="Indonesian Ministry of Religious Affairs (LPMQ Kemenag) Rasm Usmani font",
+    ),
+    FontSpec(
+        font_id="kfgqpc_warsh",
+        display_name="KFGQPC Warsh 'an Nafi' (1440H Madinah)",
+        tradition="riwayah",
+        script_code="warsh_kfgqpc",
+        source_kind="http_file",
+        source_path_or_url="https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/warsh/font/warsh.10.ttf",
+        filename="kfgqpc_warsh_10.ttf",
+        scale_multiplier=1.04,
+        line_height_multiplier=1.82,
+        supports_tajweed=False,
+        license_id="LicenseRef-KFGQPC",
+        riwayah="warsh",
+        redistributable=False,
+        notes="Official KFGQPC Warsh text + font with Warsh page & line metadata (6214 ayahs)",
+    ),
+    FontSpec(
+        font_id="kfgqpc_qaloon",
+        display_name="KFGQPC Qaloon 'an Nafi'",
+        tradition="riwayah",
+        script_code="qaloon_kfgqpc",
+        source_kind="http_file",
+        source_path_or_url="https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/qaloon/font/qaloon.10.ttf",
+        filename="kfgqpc_qaloon_10.ttf",
+        scale_multiplier=1.04,
+        line_height_multiplier=1.82,
+        supports_tajweed=False,
+        license_id="LicenseRef-KFGQPC",
+        riwayah="qaloon",
+        redistributable=False,
+        notes="Official KFGQPC Qaloon text + font (6214 ayahs)",
+    ),
+    FontSpec(
+        font_id="kfgqpc_douri",
+        display_name="KFGQPC Al-Douri 'an Abi 'Amr",
+        tradition="riwayah",
+        script_code="douri_kfgqpc",
+        source_kind="http_file",
+        source_path_or_url="https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/doori/font/doori.9.ttf",
+        filename="kfgqpc_douri_9.ttf",
+        scale_multiplier=1.04,
+        line_height_multiplier=1.82,
+        supports_tajweed=False,
+        license_id="LicenseRef-KFGQPC",
+        riwayah="douri",
+        redistributable=False,
+        notes="Official KFGQPC Al-Douri text + font (6217 ayahs)",
+    ),
+    FontSpec(
+        font_id="kfgqpc_shuba",
+        display_name="KFGQPC Shu'bah 'an 'Asim",
+        tradition="riwayah",
+        script_code="shouba_kfgqpc",
+        source_kind="http_file",
+        source_path_or_url="https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/shouba/font/shouba.8.ttf",
+        filename="kfgqpc_shouba_8.ttf",
+        scale_multiplier=1.04,
+        line_height_multiplier=1.82,
+        supports_tajweed=False,
+        license_id="LicenseRef-KFGQPC",
+        riwayah="shouba",
+        redistributable=False,
+        notes="Official KFGQPC Shu'bah text + font (6236 ayahs)",
     ),
     FontSpec(
         font_id="quran_common",

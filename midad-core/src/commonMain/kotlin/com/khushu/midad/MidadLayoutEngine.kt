@@ -38,6 +38,18 @@ object MidadLayoutEngine {
         val lineHeightMultiplier: Float = 1.85f,
         val ruledLines: Boolean = false,
         val ornaments: OrnamentSpec? = null,
+        val knuthPlassDp: Boolean = true,
+        val harakatOpacity: Float = 1.0f,
+        val twoToneHarakat: Boolean = false,
+        val accessibleTajweed: Boolean = false,
+        val hifzPacerCutoffWordIdx: Int? = null,
+        val studyPack: MidadStudyPack? = null,
+        val activeRootStr: String? = null,
+        val compareRiwayah: String? = null,
+        val audioTimings: MidadAudioTimingsPack? = null,
+        val activeAudioMs: Int? = null,
+        val chromePack: MidadChromePack? = null,
+        val showChromeBorders: Boolean = true,
     )
 
     data class DrawRect(
@@ -60,7 +72,7 @@ object MidadLayoutEngine {
     )
 
     data class GlyphDraw(
-        val sourceKind: Int, // 0 = primary glyph table, 1 = ornaments table
+        val sourceKind: Int, // 0 = primary glyph table, 1 = ornaments table, 2 = chrome QVO2 item
         val glyphIdx: Int,
         val cutPieceIdx: Int, // -1 = full glyph, >= 0 = piece inside cutLigatures
         val clusterLetterCount: Int,
@@ -71,6 +83,10 @@ object MidadLayoutEngine {
         val alpha: Float,
         val wordKey: Long,
         val tajweedRuleId: Int,
+        val sclx: Float = 100f,
+        val scaleX: Float = scale,
+        val role: Int = 0, // 0=base, 1=mark/harakat, 2=ornament/chrome
+        val progress: Float = 1f,
     )
 
     data class WordHitBox(
@@ -88,9 +104,24 @@ object MidadLayoutEngine {
         val tapMaxX: Float,
         val tapMaxY: Float,
         val primaryRuleId: Int,
+        val waqfCode: Int = 0,
+        val rootStr: String? = null,
+        val riwayahDiffKind: Int = 0,
+        val audioProgress: Float = 0f,
     ) {
         val wordKeyPacked: Long get() = WordKeyPacked.of(surahNo, ayahNo, wordPos).packed
     }
+
+    data class SubLetterHit(
+        val word: WordHitBox,
+        val glyphIdx: Int,
+        val letterSlot: Int,
+        val charStart: Int,
+        val charEnd: Int,
+        val tajweedRuleId: Int,
+        val rootStr: String?,
+        val waqfCode: Int,
+    )
 
     class RenderScene(
         val width: Float,
@@ -114,6 +145,54 @@ object MidadLayoutEngine {
             MidadLayoutMode.FITTED -> layoutFixedMushaf(page, glyphTable, tajweed, options, fitted = true)
             else -> layoutFixedMushaf(page, glyphTable, tajweed, options, fitted = false)
         }
+    }
+
+    /** 2-page facing RTL Mushaf spread: rightPage = odd (2k+1), leftPage = even (2k). */
+    fun layoutBookSpread(
+        rightPage: MidadPage,
+        leftPage: MidadPage?,
+        glyphTable: MidadGlyphTable,
+        tajweed: MidadTajweedPack?,
+        options: RenderOptions,
+    ): RenderScene {
+        val halfW = max(160f, (options.viewportWidth - 24f) * 0.5f)
+        val singleOpts = options.copy(layoutMode = MidadLayoutMode.FITTED, viewportWidth = halfW)
+        val rightScene = layoutFixedMushaf(rightPage, glyphTable, tajweed, singleOpts, fitted = true)
+        val leftScene = leftPage?.let { layoutFixedMushaf(it, glyphTable, tajweed, singleOpts, fitted = true) }
+
+        val gutterW = 24f
+        val totalW = halfW * 2f + gutterW
+        val totalH = max(rightScene.height, leftScene?.height ?: rightScene.height)
+        val rects = ArrayList<DrawRect>(rightScene.rects.size + (leftScene?.rects?.size ?: 0) + 6)
+        val rules = ArrayList<DrawRule>(rightScene.rules.size + (leftScene?.rules?.size ?: 0) + 4)
+        val glyphs = ArrayList<GlyphDraw>(rightScene.glyphs.size + (leftScene?.glyphs?.size ?: 0))
+        val hitBoxes = ArrayList<WordHitBox>(rightScene.hitBoxes.size + (leftScene?.hitBoxes?.size ?: 0))
+
+        // Central spine gutter shadow + book margin frame
+        val spineX = halfW + gutterW * 0.5f
+        rects.add(DrawRect(halfW, 8f, gutterW, totalH - 16f, if (options.theme.isDark) "#22000000" else "#16000000", 2f))
+        rules.add(DrawRule(spineX, 10f, spineX, totalH - 10f, options.theme.chromeHex, 1.4f))
+
+        fun appendScene(sc: RenderScene, dx: Float) {
+            for (r in sc.rects) rects.add(r.copy(x = r.x + dx))
+            for (ru in sc.rules) rules.add(ru.copy(x1 = ru.x1 + dx, x2 = ru.x2 + dx))
+            for (g in sc.glyphs) glyphs.add(g.copy(x = g.x + dx))
+            for (hb in sc.hitBoxes) {
+                hitBoxes.add(
+                    hb.copy(
+                        minX = hb.minX + dx,
+                        maxX = hb.maxX + dx,
+                        tapMinX = hb.tapMinX + dx,
+                        tapMaxX = hb.tapMaxX + dx,
+                    )
+                )
+            }
+        }
+
+        if (leftScene != null) appendScene(leftScene, 0f)
+        appendScene(rightScene, halfW + gutterW)
+
+        return RenderScene(totalW, totalH, options.theme.backgroundHex, options.theme.inkHex, rects, rules, glyphs, hitBoxes)
     }
 
     private fun layoutFixedMushaf(
@@ -217,6 +296,11 @@ object MidadLayoutEngine {
                 glyphs = glyphs,
                 hitBoxes = hitBoxes,
             )
+        }
+
+        // Illuminated corner chrome & marginalia indicators when chromePack or marginalia present
+        if (options.showChromeBorders) {
+            emitPageChromeAndMarginalia(page, totalW, totalH, options, rects, rules, glyphs)
         }
 
         return RenderScene(
@@ -421,12 +505,13 @@ object MidadLayoutEngine {
         val ayahGap = glyphTable.unitsPerEm * 0.45f * scale
         val lineHeight = max(options.ayahFontScalePx * options.lineHeightMultiplier, (glyphTable.ascender - glyphTable.descender) * scale * 1.25f)
 
-        data class FlowToken(val surah: Int, val ayah: Int, val wordPos: Int, val type: MidadTokenType, val uniq: MidadUniqueWord)
+        data class FlowToken(val surah: Int, val ayah: Int, val wordPos: Int, val waqfCode: Int, val type: MidadTokenType, val uniq: MidadUniqueWord, val seqIdx: Int)
 
         val stream = ArrayList<FlowToken>()
+        var seqCounter = 0
         for (ar in ayahs) {
             ar.tokens.forEachIndexed { idx, tok ->
-                stream.add(FlowToken(ar.surah, ar.ayah, idx + 1, tok.tokenType, wordsPack.uniqueWords[tok.uniqueWordIdx]))
+                stream.add(FlowToken(ar.surah, ar.ayah, idx + 1, tok.waqfCode, tok.tokenType, wordsPack.uniqueWords[tok.uniqueWordIdx], seqCounter++))
             }
         }
 
@@ -447,58 +532,164 @@ object MidadLayoutEngine {
         }
 
         val rows = ArrayList<List<FlowToken>>()
-        var curRow = ArrayList<FlowToken>()
-        var rowCoreW = 0f
-        var rowFirstRightOv = 0f
-        for (tok in stream) {
-            val advPx = max(4f, tok.uniq.advance * scale)
-            val rOv = tokRightOv(tok.uniq)
-            val lOv = tokLeftOv(tok.uniq)
-            if (curRow.isEmpty()) {
-                rowFirstRightOv = rOv
-                rowCoreW = advPx
-                curRow.add(tok)
-            } else {
-                val gap = tokGap(curRow.last(), tok)
-                if (rowFirstRightOv + rowCoreW + gap + advPx + lOv > availW) {
-                    rows.add(curRow)
-                    curRow = ArrayList()
-                    curRow.add(tok)
-                    rowFirstRightOv = rOv
-                    rowCoreW = advPx
-                } else {
-                    rowCoreW += gap + advPx
-                    curRow.add(tok)
+        val nTok = stream.size
+        if (options.knuthPlassDp && nTok in 2..600) {
+            // Prefix metrics for O(N * maxRowLen) Knuth-Plass DP multi-line break optimization
+            val dpCost = FloatArray(nTok + 1) { Float.POSITIVE_INFINITY }
+            val dpPrev = IntArray(nTok + 1) { -1 }
+            dpCost[0] = 0f
+
+            for (i in 0 until nTok) {
+                if (dpCost[i].isInfinite()) continue
+                var wCore = 0f
+                var elastSum = 0f
+                val firstROv = tokRightOv(stream[i].uniq)
+                for (j in (i + 1)..nTok) {
+                    val tok = stream[j - 1]
+                    val advPx = max(4f, tok.uniq.advance * scale)
+                    if (j == i + 1) {
+                        wCore = advPx
+                    } else {
+                        wCore += tokGap(stream[j - 2], tok) + advPx
+                    }
+                    elastSum += tok.uniq.elasticity / 255f
+                    val totW = firstROv + wCore + tokLeftOv(tok.uniq)
+                    val isLast = j == nTok
+                    // Allow Zapf hz ±1.8% + continuous SCLX stretchability when elasticity > 0
+                    val maxStretchW = availW * 1.022f
+                    val minStretchW = availW * (0.58f - min(0.18f, elastSum * 0.04f))
+                    if (totW > maxStretchW && j > i + 1) break
+                    var badness = 0f
+                    if (!isLast) {
+                        val ratio = (availW - totW) / max(1f, availW * (0.28f + elastSum * 0.05f))
+                        badness = ratio * ratio * 100f
+                        if (totW < minStretchW) badness += 650f
+                    } else if (j - i == 1 && nTok > 2) {
+                        badness = 380f // avoid lonely single-word orphan tail line
+                    }
+                    // Extra bonus if line ends cleanly on ayah_marker rosette
+                    if (tok.type == MidadTokenType.AYAH_MARKER && !isLast) badness -= 18f
+                    val cand = dpCost[i] + 10f + max(0f, badness)
+                    if (cand < dpCost[j]) {
+                        dpCost[j] = cand
+                        dpPrev[j] = i
+                    }
+                }
+            }
+
+            if (dpPrev[nTok] != -1) {
+                val breakIndices = ArrayList<Int>()
+                var cur = nTok
+                while (cur > 0) {
+                    val p = dpPrev[cur]
+                    breakIndices.add(p)
+                    cur = p
+                }
+                for (k in breakIndices.indices.reversed()) {
+                    val a = breakIndices[k]
+                    val b = if (k > 0) breakIndices[k - 1] else nTok
+                    rows.add(stream.subList(a, b))
                 }
             }
         }
-        if (curRow.isNotEmpty()) rows.add(curRow)
 
-        for (rTokens in rows) {
+        if (rows.isEmpty()) {
+            var curRow = ArrayList<FlowToken>()
+            var rowCoreW = 0f
+            var rowFirstRightOv = 0f
+            for (tok in stream) {
+                val advPx = max(4f, tok.uniq.advance * scale)
+                val rOv = tokRightOv(tok.uniq)
+                val lOv = tokLeftOv(tok.uniq)
+                if (curRow.isEmpty()) {
+                    rowFirstRightOv = rOv
+                    rowCoreW = advPx
+                    curRow.add(tok)
+                } else {
+                    val gap = tokGap(curRow.last(), tok)
+                    if (rowFirstRightOv + rowCoreW + gap + advPx + lOv > availW) {
+                        rows.add(curRow)
+                        curRow = ArrayList()
+                        curRow.add(tok)
+                        rowFirstRightOv = rOv
+                        rowCoreW = advPx
+                    } else {
+                        rowCoreW += gap + advPx
+                        curRow.add(tok)
+                    }
+                }
+            }
+            if (curRow.isNotEmpty()) rows.add(curRow)
+        }
+
+        for ((rowIdx, rTokens) in rows.withIndex()) {
             val top = curY - glyphTable.ascender * scale
             val bot = top + lineHeight
             if (options.ruledLines) {
                 rules.add(DrawRule(leftEdge, curY, rightEdge, curY, options.theme.ruleLineHex, 1f))
             }
-            var curRight = rightEdge - tokRightOv(rTokens[0].uniq)
+            val isLastRow = rowIdx == rows.lastIndex
+            // Zapf hz micro-scale (±1.8%) + CFF2 continuous SCLX morph distribution along justified rows
+            var sumCore = 0f
+            val gapsPx = FloatArray(max(0, rTokens.size - 1))
+            var rowElasticWeight = 0f
+            for (idx in rTokens.indices) {
+                sumCore += max(4f, rTokens[idx].uniq.advance * scale)
+                rowElasticWeight += rTokens[idx].uniq.elasticity / 255f
+                if (idx > 0) gapsPx[idx - 1] = tokGap(rTokens[idx - 1], rTokens[idx])
+            }
+            val firstROv = tokRightOv(rTokens[0].uniq)
+            val lastLOv = tokLeftOv(rTokens.last().uniq)
+            val naturalRowW = firstROv + sumCore + gapsPx.sum() + lastLOv
+            val lineHzScale = if (!isLastRow && options.knuthPlassDp && rTokens.size >= 2 && naturalRowW > 0f) {
+                (availW / naturalRowW).coerceIn(0.982f, 1.018f)
+            } else {
+                1.0f
+            }
+            val slackPx = if (!isLastRow && options.knuthPlassDp && rTokens.size >= 2) {
+                (availW - naturalRowW * lineHzScale)
+            } else {
+                0f
+            }
+            val extraGapPerBreak = if (rTokens.size > 1 && slackPx > 0f) {
+                min(glyphTable.unitsPerEm * 0.24f * scale, slackPx / (rTokens.size - 1))
+            } else {
+                0f
+            }
+
+            var curRight = rightEdge - firstROv * lineHzScale
             val lineHitStart = hitBoxes.size
             for ((idx, tok) in rTokens.withIndex()) {
                 if (idx > 0) {
-                    curRight -= tokGap(rTokens[idx - 1], tok)
+                    curRight -= (gapsPx[idx - 1] * lineHzScale + extraGapPerBreak)
                 }
-                val advPx = max(4f, tok.uniq.advance * scale)
+                val wordSclx = if (!isLastRow && options.knuthPlassDp && slackPx > 4f && rowElasticWeight > 0.1f && tok.uniq.elasticity > 30) {
+                    100f + min(55f, (slackPx / availW) * 160f * (tok.uniq.elasticity / 255f))
+                } else {
+                    100f
+                }
+                val effScaleX = scale * lineHzScale
+                val advPx = max(4f, tok.uniq.advance * effScaleX)
                 val wordLeftPx = curRight - advPx
                 val wk = WordKeyPacked.of(tok.surah, tok.ayah, tok.wordPos).packed
                 val ayahKey = tok.surah * 1000 + tok.ayah
 
-                val minX = wordLeftPx + tok.uniq.minX * scale
+                val minX = wordLeftPx + tok.uniq.minX * effScaleX
                 val minY = curY + tok.uniq.minY * scale
-                val maxX = wordLeftPx + tok.uniq.maxX * scale
+                val maxX = wordLeftPx + tok.uniq.maxX * effScaleX
                 val maxY = curY + tok.uniq.maxY * scale
                 val boxLeft = min(wordLeftPx, minX)
                 val boxRight = max(curRight, maxX)
 
-                emitWordHighlightsAndMask(wk, ayahKey, tok.type, boxLeft, minY, boxRight, maxY, options, rects)
+                val pacerDimmed = options.hifzPacerCutoffWordIdx != null && tok.seqIdx > options.hifzPacerCutoffWordIdx
+                val audioProg = resolveAudioProgress(tok.surah, tok.ayah, tok.wordPos, options)
+                val rootMatch = isRootMatch(tok.surah, tok.ayah, tok.wordPos, options)
+                val riwayahDiff = options.compareRiwayah?.let { options.studyPack?.diffKindForWord(it, tok.surah, tok.ayah, tok.wordPos) } ?: 0
+
+                emitWordHighlightsAndMask(
+                    wk, ayahKey, tok.type, boxLeft, minY, boxRight, maxY, options, rects,
+                    audioProgress = audioProg, rootMatch = rootMatch, riwayahDiff = riwayahDiff,
+                )
 
                 val spans = if (tajweed != null) tajweed.spansFor(tok.surah, tok.ayah, tok.wordPos) else emptyList()
                 var penX = wordLeftPx
@@ -506,12 +697,16 @@ object MidadLayoutEngine {
                 for (st in tok.uniq.steps) {
                     val rId = emitStyledStepGlyphs(
                         glyphIdx = st.glyphIdx,
-                        x = penX + st.xOffset * scale,
+                        x = penX + st.xOffset * effScaleX,
                         y = curY - st.yOffset * scale,
                         scale = scale,
+                        scaleX = effScaleX,
+                        sclx = wordSclx,
                         charStart = st.charStart,
                         charEnd = st.charEnd,
                         isLigature = st.isLigature,
+                        isMark = st.isMark,
+                        colrRuleId = st.colrRuleId,
                         clusterLetterCount = st.clusterLetterCount,
                         text = tok.uniq.text,
                         wordKey = wk,
@@ -520,9 +715,12 @@ object MidadLayoutEngine {
                         glyphTable = glyphTable,
                         options = options,
                         glyphs = glyphs,
+                        rects = rects,
+                        pacerDimmed = pacerDimmed,
+                        audioProgress = audioProg,
                     )
                     if (firstRule == 0 && rId != 0) firstRule = rId
-                    penX += st.xAdvance * scale
+                    penX += st.xAdvance * effScaleX
                 }
 
                 hitBoxes.add(
@@ -541,6 +739,10 @@ object MidadLayoutEngine {
                         tapMaxX = boxRight,
                         tapMaxY = bot,
                         primaryRuleId = firstRule,
+                        waqfCode = tok.waqfCode,
+                        rootStr = options.studyPack?.rootForWord(tok.surah, tok.ayah, tok.wordPos),
+                        riwayahDiffKind = riwayahDiff,
+                        audioProgress = audioProg,
                     )
                 )
                 curRight = wordLeftPx
@@ -584,6 +786,59 @@ object MidadLayoutEngine {
             }
         }
         return best
+    }
+
+    /** Sub-letter Makhraj / Cut-Ligature inspector: narrows word hit down to glyph/letter piece slot. */
+    fun subLetterHitTest(
+        scene: RenderScene,
+        primaryTable: MidadGlyphTable,
+        x: Float,
+        y: Float,
+    ): SubLetterHit? {
+        val word = hitTest(scene, x, y) ?: return null
+        val wk = word.wordKeyPacked
+        var bestGlyph: GlyphDraw? = null
+        var bestDx = Float.POSITIVE_INFINITY
+        for (gd in scene.glyphs) {
+            if (gd.sourceKind != 0 || gd.wordKey != wk || gd.glyphIdx !in primaryTable.glyphs.indices) continue
+            val path = if (gd.cutPieceIdx >= 0) {
+                primaryTable.cutPieces(gd.glyphIdx, gd.clusterLetterCount)?.getOrNull(gd.cutPieceIdx)
+                    ?: primaryTable.glyphs[gd.glyphIdx].path
+            } else {
+                primaryTable.glyphs[gd.glyphIdx].path
+            }
+            val gx0 = gd.x + path.minX * gd.scaleX
+            val gx1 = gd.x + path.maxX * gd.scaleX
+            val cx = (gx0 + gx1) * 0.5f
+            val dx = abs(x - cx)
+            if (dx < bestDx) {
+                bestDx = dx
+                bestGlyph = gd
+            }
+        }
+        val gd = bestGlyph ?: return SubLetterHit(word, -1, 0, 0, word.text.length, word.primaryRuleId, word.rootStr, word.waqfCode)
+        val slot = max(0, gd.cutPieceIdx)
+        val textLen = max(1, word.text.length)
+        val spanLen = max(1, textLen / max(1, gd.clusterLetterCount))
+        val cs = (slot * spanLen).coerceIn(0, textLen - 1)
+        val ce = (cs + spanLen).coerceIn(cs + 1, textLen)
+        return SubLetterHit(word, gd.glyphIdx, slot, cs, ce, gd.tajweedRuleId, word.rootStr, word.waqfCode)
+    }
+
+    private fun resolveAudioProgress(surah: Int, ayah: Int, wordPos: Int, options: RenderOptions): Float {
+        val ms = options.activeAudioMs ?: return 0f
+        val vt = options.audioTimings?.verse(surah, ayah) ?: return 0f
+        if (ms < vt.startMs || ms > vt.endMs) return 0f
+        val seg = vt.segments.firstOrNull { it.wordPos1 == wordPos } ?: return 0f
+        if (ms < seg.startMs) return 0f
+        if (ms >= seg.endMs) return 1f
+        return (ms - seg.startMs).toFloat() / max(1, seg.endMs - seg.startMs).toFloat()
+    }
+
+    private fun isRootMatch(surah: Int, ayah: Int, wordPos: Int, options: RenderOptions): Boolean {
+        val target = options.activeRootStr ?: return false
+        val root = options.studyPack?.rootForWord(surah, ayah, wordPos) ?: return false
+        return root == target
     }
 
     private fun emitMushafLineWords(
@@ -637,13 +892,16 @@ object MidadLayoutEngine {
         val boxT = transformY(w.minY)
         val boxB = transformY(w.maxY)
 
-        emitWordHighlightsAndMask(wk, ayahKey, w.tokenType, boxL, boxT, boxR, boxB, options, rects)
-
         val spans = if (tajweed != null && w.wordPos > 0) {
             tajweed.spansFor(w.surahNo, w.ayahNo, w.wordPos)
         } else {
             emptyList()
         }
+        val audioProg = resolveAudioProgress(w.surahNo, w.ayahNo, w.wordPos, options)
+        val rootMatch = isRootMatch(w.surahNo, w.ayahNo, w.wordPos, options)
+        val riwayahDiff = options.compareRiwayah?.let { options.studyPack?.diffKindForWord(it, w.surahNo, w.ayahNo, w.wordPos) } ?: 0
+
+        emitWordHighlightsAndMask(wk, ayahKey, w.tokenType, boxL, boxT, boxR, boxB, options, rects, audioProg, rootMatch, riwayahDiff)
 
         var firstRule = 0
         for (gi in w.firstGlyphIdx until (w.firstGlyphIdx + w.glyphCount)) {
@@ -653,9 +911,13 @@ object MidadLayoutEngine {
                 x = transformX(pg.x),
                 y = transformY(pg.y),
                 scale = scale,
+                scaleX = scale,
+                sclx = 100f,
                 charStart = pg.charStart,
                 charEnd = pg.charEnd,
                 isLigature = pg.isLigature,
+                isMark = pg.isMark,
+                colrRuleId = pg.colrRuleId,
                 clusterLetterCount = pg.clusterLetterCount,
                 text = w.text,
                 wordKey = wk,
@@ -664,6 +926,9 @@ object MidadLayoutEngine {
                 glyphTable = glyphTable,
                 options = options,
                 glyphs = glyphs,
+                rects = rects,
+                pacerDimmed = false,
+                audioProgress = audioProg,
             )
             if (firstRule == 0 && rId != 0) firstRule = rId
         }
@@ -684,6 +949,10 @@ object MidadLayoutEngine {
                 tapMaxX = boxR,
                 tapMaxY = lineBottomPx,
                 primaryRuleId = firstRule,
+                waqfCode = w.waqfCode,
+                rootStr = options.studyPack?.rootForWord(w.surahNo, w.ayahNo, w.wordPos),
+                riwayahDiffKind = riwayahDiff,
+                audioProgress = audioProg,
             )
         )
     }
@@ -698,6 +967,9 @@ object MidadLayoutEngine {
         maxY: Float,
         options: RenderOptions,
         rects: MutableList<DrawRect>,
+        audioProgress: Float = 0f,
+        rootMatch: Boolean = false,
+        riwayahDiff: Int = 0,
     ) {
         val w = max(4f, maxX - minX)
         val h = max(8f, maxY - minY)
@@ -706,6 +978,18 @@ object MidadLayoutEngine {
         }
         if (options.activeWordKey?.packed == wordKey) {
             rects.add(DrawRect(minX - 3f, minY - 3f, w + 6f, h + 6f, options.theme.highlightBgHex, 6f, wordKey))
+        }
+        if (audioProgress > 0f && tokenType == MidadTokenType.WORD) {
+            // 120fps smooth RTL-to-LTR karaoke sweep bar inside word box
+            val fillW = w * audioProgress.coerceIn(0f, 1f)
+            rects.add(DrawRect(maxX - fillW, maxY + 1.5f, fillW, 3f, options.theme.chromeHex, 1.5f, wordKey))
+        }
+        if (rootMatch && tokenType == MidadTokenType.WORD) {
+            rects.add(DrawRect(minX - 2f, minY - 2f, w + 4f, h + 4f, if (options.theme.isDark) "#30FACC15" else "#30D97706", 5f, wordKey))
+        }
+        if (riwayahDiff > 0 && tokenType == MidadTokenType.WORD) {
+            val dHex = if (riwayahDiff == 1) "#30EF4444" else "#3006B6D4"
+            rects.add(DrawRect(minX, minY - 3f, w, 2.5f, dHex, 1.5f, wordKey))
         }
         if (ayahKey in options.mutashabihatAyahKeys && tokenType == MidadTokenType.WORD) {
             rects.add(DrawRect(minX, maxY + 2f, w, 2.5f, if (options.theme.isDark) "#60A5FA" else "#2563EB", 1.5f, wordKey))
@@ -730,9 +1014,13 @@ object MidadLayoutEngine {
         x: Float,
         y: Float,
         scale: Float,
+        scaleX: Float,
+        sclx: Float,
         charStart: Int,
         charEnd: Int,
         isLigature: Boolean,
+        isMark: Boolean,
+        colrRuleId: Int,
         clusterLetterCount: Int,
         text: String,
         wordKey: Long,
@@ -741,12 +1029,19 @@ object MidadLayoutEngine {
         glyphTable: MidadGlyphTable,
         options: RenderOptions,
         glyphs: MutableList<GlyphDraw>,
+        rects: MutableList<DrawRect>,
+        pacerDimmed: Boolean,
+        audioProgress: Float,
     ): Int {
         val maskedAll = isWordMasked(wordKey, tokenType, options)
         val firstLetterOnly = !maskedAll &&
             options.hifzMaskMode == MidadHifzMaskMode.FIRST_LETTER &&
             wordKey !in options.revealedWordKeys &&
             tokenType == MidadTokenType.WORD
+
+        val markAlphaMult = if (isMark) options.harakatOpacity.coerceIn(0f, 1f) else 1f
+        val pacerMult = if (pacerDimmed) 0.25f else 1f
+        val roleCode = if (isMark) 1 else 0
 
         val cutPieces = if (isLigature && clusterLetterCount > 1) {
             glyphTable.cutPieces(glyphIdx, clusterLetterCount)
@@ -764,37 +1059,55 @@ object MidadLayoutEngine {
             for (pIdx in cutPieces.indices) {
                 val subStart = baseIndices.getOrElse(pIdx) { charStart }
                 val subEnd = baseIndices.getOrElse(pIdx + 1) { charEnd }
-                val ruleId = pickRuleId(spans, subStart, max(subStart + 1, subEnd))
+                val picked = pickRuleId(spans, subStart, max(subStart + 1, subEnd))
+                val ruleId = if (picked != 0) picked else colrRuleId
                 if (firstRule == 0 && ruleId != 0) firstRule = ruleId
-                val alpha = when {
+                val baseA = when {
                     maskedAll -> 0f
                     firstLetterOnly && subStart > 0 -> 0.08f
                     else -> 1f
                 }
-                val hex = resolveGlyphHex(ruleId, options)
-                glyphs.add(GlyphDraw(0, glyphIdx, pIdx, cutPieces.size, x, y, scale, hex, alpha, wordKey, ruleId))
+                val alpha = baseA * markAlphaMult * pacerMult
+                val hex = resolveGlyphHex(ruleId, isMark, options)
+                glyphs.add(GlyphDraw(0, glyphIdx, pIdx, cutPieces.size, x, y, scale, hex, alpha, wordKey, ruleId, sclx, scaleX, roleCode, audioProgress))
+                if (options.accessibleTajweed && ruleId in 1..8 && options.tajweedEnabled) {
+                    val pPath = cutPieces[pIdx]
+                    val cx = x + (pPath.minX + pPath.maxX) * 0.5f * scaleX
+                    val ty = y + pPath.minY * scale - 4.5f
+                    rects.add(DrawRect(cx - 2f, ty, 4f, 2f, hex, if (ruleId % 2 == 0) 2f else 0.5f, wordKey))
+                }
             }
             return firstRule
         }
 
-        val ruleId = pickRuleId(spans, charStart, charEnd)
-        val alpha = when {
+        val picked = pickRuleId(spans, charStart, charEnd)
+        val ruleId = if (picked != 0) picked else colrRuleId
+        val baseA = when {
             maskedAll -> 0f
             firstLetterOnly && charStart > 0 -> 0.08f
             else -> 1f
         }
-        val hex = resolveGlyphHex(ruleId, options)
-        glyphs.add(GlyphDraw(0, glyphIdx, -1, 1, x, y, scale, hex, alpha, wordKey, ruleId))
+        val alpha = baseA * markAlphaMult * pacerMult
+        val hex = resolveGlyphHex(ruleId, isMark, options)
+        glyphs.add(GlyphDraw(0, glyphIdx, -1, 1, x, y, scale, hex, alpha, wordKey, ruleId, sclx, scaleX, roleCode, audioProgress))
+        if (options.accessibleTajweed && ruleId in 1..8 && options.tajweedEnabled && glyphIdx in glyphTable.glyphs.indices) {
+            val pPath = glyphTable.glyphs[glyphIdx].path
+            val cx = x + (pPath.minX + pPath.maxX) * 0.5f * scaleX
+            val ty = y + pPath.minY * scale - 4.5f
+            rects.add(DrawRect(cx - 2f, ty, 4f, 2f, hex, if (ruleId % 2 == 0) 2f else 0.5f, wordKey))
+        }
         return ruleId
     }
 
-    private fun resolveGlyphHex(ruleId: Int, options: RenderOptions): String {
+    private fun resolveGlyphHex(ruleId: Int, isMark: Boolean, options: RenderOptions): String {
         val usePalette = (ruleId in 1..10 && options.tajweedEnabled) || ruleId >= 11
-        return if (usePalette) {
-            MidadTajweedPalette.colorFor(ruleId, options.theme.isDark) ?: options.theme.inkHex
-        } else {
-            options.theme.inkHex
+        if (usePalette) {
+            return MidadTajweedPalette.colorFor(ruleId, options.theme.isDark) ?: options.theme.inkHex
         }
+        if (isMark && options.twoToneHarakat) {
+            return options.theme.harakatHex
+        }
+        return options.theme.inkHex
     }
 
     private fun pickRuleId(spans: List<MidadTajweedSpan>, charStart: Int, charEnd: Int): Int {
@@ -861,38 +1174,52 @@ object MidadLayoutEngine {
         rects: MutableList<DrawRect>,
         glyphs: MutableList<GlyphDraw>,
     ) {
-        val orn = options.ornaments ?: return
+        val orn = options.ornaments
+        if (orn == null && options.chromePack == null) return
         val midX = (leftPx + rightPx) * 0.5f
         val midY = (topPx + bottomPx) * 0.5f
         val lineH = max(12f, bottomPx - topPx)
         val lineW = max(60f, rightPx - leftPx)
 
-        if (ln.lineType == MidadLineType.BASMALLAH && orn.bismillahGlyphIdx != null) {
+        if (ln.lineType == MidadLineType.BASMALLAH && orn?.bismillahGlyphIdx != null) {
             val path = orn.table.glyphs[orn.bismillahGlyphIdx].path
             val gw = max(1f, path.maxX - path.minX)
             val gh = max(1f, path.maxY - path.minY)
             val s = min((lineW * 0.65f) / gw, (lineH * 0.88f) / gh)
             val gx = midX - ((path.minX + path.maxX) * 0.5f) * s
             val gy = midY - ((path.minY + path.maxY) * 0.5f) * s
-            glyphs.add(GlyphDraw(1, orn.bismillahGlyphIdx, -1, 1, gx, gy, s, options.theme.inkHex, 1f, 0L, 0))
+            glyphs.add(GlyphDraw(1, orn.bismillahGlyphIdx, -1, 1, gx, gy, s, options.theme.inkHex, 1f, 0L, 0, role = 2))
             return
         }
 
         if (ln.lineType == MidadLineType.SURAH_NAME) {
-            val tint = if (options.theme.isDark) "#D4AF37" else "#9A6B16"
-            if (orn.titleFrameGlyphIdx != null) {
+            val tint = options.theme.chromeHex
+            if (orn?.titleFrameGlyphIdx != null) {
                 val fPath = orn.table.glyphs[orn.titleFrameGlyphIdx].path
                 val fw = max(1f, fPath.maxX - fPath.minX)
                 val fh = max(1f, fPath.maxY - fPath.minY)
                 val fs = min((lineW * 0.94f) / fw, (lineH * 0.96f) / fh)
                 val fx = midX - ((fPath.minX + fPath.maxX) * 0.5f) * fs
                 val fy = midY - ((fPath.minY + fPath.maxY) * 0.5f) * fs
-                glyphs.add(GlyphDraw(1, orn.titleFrameGlyphIdx, -1, 1, fx, fy, fs, tint, 0.92f, 0L, 0))
+                glyphs.add(GlyphDraw(1, orn.titleFrameGlyphIdx, -1, 1, fx, fy, fs, tint, 0.92f, 0L, 0, role = 2))
             } else {
                 rects.add(DrawRect(leftPx, topPx + lineH * 0.1f, lineW, lineH * 0.8f, options.theme.highlightBgHex, 8f))
             }
-            val surahIdx = orn.surahGlyphs[ln.surahNo]
-            if (surahIdx != null) {
+            // Prefer crisp QVO2 calligraphic surah title banner when available
+            val chromeBanner = options.chromePack?.surahBanner(ln.surahNo)
+            if (chromeBanner != null) {
+                val cIdx = options.chromePack.items.indexOf(chromeBanner)
+                val cPath = chromeBanner.path
+                val cw = max(1f, cPath.maxX - cPath.minX)
+                val ch = max(1f, cPath.maxY - cPath.minY)
+                val cs = min((lineW * 0.44f) / cw, (lineH * 0.62f) / ch)
+                val cx = midX - ((cPath.minX + cPath.maxX) * 0.5f) * cs
+                val cy = midY - ((cPath.minY + cPath.maxY) * 0.5f) * cs
+                glyphs.add(GlyphDraw(2, cIdx, -1, 1, cx, cy, cs, options.theme.inkHex, 1f, 0L, 0, role = 2))
+                return
+            }
+            val surahIdx = orn?.surahGlyphs?.get(ln.surahNo)
+            if (surahIdx != null && orn != null) {
                 val sPath = orn.table.glyphs[surahIdx].path
                 val sw = max(1f, sPath.maxX - sPath.minX)
                 val sh = max(1f, sPath.maxY - sPath.minY)
@@ -907,13 +1234,51 @@ object MidadLayoutEngine {
                     val px = midX + totalBannerW * 0.5f - pw - pPath.minX * ss
                     val sy = midY - ((sPath.minY + sPath.maxY) * 0.5f) * ss
                     val py = midY - ((pPath.minY + pPath.maxY) * 0.5f) * ss
-                    glyphs.add(GlyphDraw(1, surahIdx, -1, 1, sx, sy, ss, options.theme.inkHex, 1f, 0L, 0))
-                    glyphs.add(GlyphDraw(1, preIdx, -1, 1, px, py, ss, options.theme.inkHex, 1f, 0L, 0))
+                    glyphs.add(GlyphDraw(1, surahIdx, -1, 1, sx, sy, ss, options.theme.inkHex, 1f, 0L, 0, role = 2))
+                    glyphs.add(GlyphDraw(1, preIdx, -1, 1, px, py, ss, options.theme.inkHex, 1f, 0L, 0, role = 2))
                 } else {
                     val sx = midX - ((sPath.minX + sPath.maxX) * 0.5f) * ss
                     val sy = midY - ((sPath.minY + sPath.maxY) * 0.5f) * ss
-                    glyphs.add(GlyphDraw(1, surahIdx, -1, 1, sx, sy, ss, options.theme.inkHex, 1f, 0L, 0))
+                    glyphs.add(GlyphDraw(1, surahIdx, -1, 1, sx, sy, ss, options.theme.inkHex, 1f, 0L, 0, role = 2))
                 }
+            }
+        }
+    }
+
+    private fun emitPageChromeAndMarginalia(
+        page: MidadPage,
+        totalW: Float,
+        totalH: Float,
+        options: RenderOptions,
+        rects: MutableList<DrawRect>,
+        rules: MutableList<DrawRule>,
+        glyphs: MutableList<GlyphDraw>,
+    ) {
+        val mX = max(8f, options.paddingHorizontal * 0.55f)
+        val mY = max(8f, options.paddingVertical * 0.55f)
+        val tint = options.theme.chromeHex
+        // Illuminated inner+outer hairline double frame around Mushaf page
+        rules.add(DrawRule(mX, mY, totalW - mX, mY, tint, 1.1f))
+        rules.add(DrawRule(mX, totalH - mY, totalW - mX, totalH - mY, tint, 1.1f))
+        rules.add(DrawRule(mX, mY, mX, totalH - mY, tint, 1.1f))
+        rules.add(DrawRule(totalW - mX, mY, totalW - mX, totalH - mY, tint, 1.1f))
+
+        val chrome = options.chromePack ?: return
+        val finial = chrome.item("page_corner_finial")
+        if (finial != null) {
+            val fIdx = chrome.items.indexOf(finial)
+            val s = 14f / max(1f, finial.path.maxX - finial.path.minX)
+            glyphs.add(GlyphDraw(2, fIdx, -1, 1, mX + 2f, mY + 2f, s, tint, 0.72f, 0L, 0, role = 2))
+        }
+        val rubStar = chrome.item("rub_el_hizb_star")
+        if (rubStar != null && page.marginalia.isNotEmpty()) {
+            val rIdx = chrome.items.indexOf(rubStar)
+            val rs = 14f / max(1f, rubStar.path.maxX - rubStar.path.minX)
+            for ((mi, mg) in page.marginalia.take(3).withIndex()) {
+                val my = mY + 42f + mi * 44f
+                val mx = if (page.pageNumber % 2 == 1) mX - 6f else totalW - mX - 8f
+                glyphs.add(GlyphDraw(2, rIdx, -1, 1, mx, my, rs, tint, 0.85f, 0L, 0, role = 2))
+                rects.add(DrawRect(mx, my + 16f, 14f, 3f, tint, 1.5f))
             }
         }
     }

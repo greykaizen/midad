@@ -7,6 +7,19 @@ enum class MidadLayoutMode {
     FITTED,
     ADAPTIVE,
     READING,
+    RTL_FACING_SPREAD,
+}
+
+enum class MidadAtomKind(val code: Int) {
+    BASE(0),
+    DOT(1),
+    HARAKAT(2),
+    WAQF(3),
+    MEDALLION(4);
+
+    companion object {
+        fun fromCode(code: Int): MidadAtomKind = entries.firstOrNull { it.code == code } ?: BASE
+    }
 }
 
 enum class MidadThemePreset(
@@ -18,12 +31,15 @@ enum class MidadThemePreset(
     val maskFillHex: String,
     val ruleLineHex: String,
     val isDark: Boolean,
+    val harakatHex: String = secondaryInkHex,
+    val chromeHex: String = "#9A6B16",
 ) {
-    LIGHT("light", "#FFFFFF", "#151515", "#5C6470", "#2E0F7B58", "#D9E2EC", "#D0D7DE", false),
-    WARM_PAPER("paper", "#FFF6DF", "#1F1A12", "#6E5D47", "#3300A360", "#EADCC0", "#DFCFAF", false),
-    SEPIA("sepia", "#F4ECD8", "#2B2115", "#766248", "#339E6B24", "#E0D1B4", "#D2C09D", false),
-    DARK("dark", "#1C1E21", "#F2F4F7", "#9CA3AF", "#3834D399", "#31363F", "#2D323B", true),
-    AMOLED("amoled", "#000000", "#F8FAFC", "#94A3B8", "#4034D399", "#1E293B", "#1E293B", true),
+    LIGHT("light", "#FFFFFF", "#151515", "#5C6470", "#2E0F7B58", "#D9E2EC", "#D0D7DE", false, "#375A7F", "#2D6A4F"),
+    WARM_PAPER("paper", "#FFF6DF", "#1F1A12", "#6E5D47", "#3300A360", "#EADCC0", "#DFCFAF", false, "#8F5733", "#9A6B16"),
+    SEPIA("sepia", "#F4ECD8", "#2B2115", "#766248", "#339E6B24", "#E0D1B4", "#D2C09D", false, "#8A462C", "#8A6623"),
+    DARK("dark", "#1C1E21", "#F2F4F7", "#9CA3AF", "#3834D399", "#31363F", "#2D323B", true, "#D8AA6C", "#D4AF37"),
+    AMOLED("amoled", "#000000", "#F8FAFC", "#94A3B8", "#4034D399", "#1E293B", "#1E293B", true, "#E0B974", "#E2B93B"),
+    EMERALD_NIGHT("emerald", "#061E16", "#D9EFE4", "#7BB097", "#4034D399", "#0D2B20", "#113B2C", true, "#6ED8AE", "#D4AF37"),
 }
 
 enum class MidadHifzMaskMode {
@@ -82,11 +98,51 @@ class MidadPathData(
     val maxY: Float,
 )
 
+data class MidadAtom(
+    val kind: MidadAtomKind,
+    val windingMeta: Int,
+    val path: MidadPathData,
+) {
+    val outerLoops: Int get() = (windingMeta ushr 4) and 0x0F
+    val innerHoles: Int get() = windingMeta and 0x0F
+}
+
+data class MidadAtomRef(
+    val atomIdx: Int,
+    val offsetX: Float,
+    val offsetY: Float,
+    val isShared: Boolean = false,
+)
+
+class MidadSclxDeltas(
+    val adv50: Float,
+    val adv100: Float,
+    val adv200: Float,
+    val points50Delta: FloatArray,
+    val points200Delta: FloatArray,
+)
+
 data class MidadGlyph(
     val nativeGid: Int,
     val variantTag: Int,
     val path: MidadPathData,
-)
+    val atomRefs: List<MidadAtomRef> = emptyList(),
+    val sclxDeltas: MidadSclxDeltas? = null,
+) {
+    fun interpolatePath(sclx: Float): MidadPathData {
+        val sd = sclxDeltas ?: return path
+        val clamped = sclx.coerceIn(50f, 200f)
+        if (kotlin.math.abs(clamped - 100f) < 0.05f) return path
+        val deltas = if (clamped < 100f) sd.points50Delta else sd.points200Delta
+        val t = if (clamped < 100f) (100f - clamped) / 50f else (clamped - 100f) / 100f
+        if (deltas.size != path.coords.size) return path
+        val out = FloatArray(path.coords.size)
+        for (i in out.indices) {
+            out[i] = path.coords[i] + deltas[i] * t
+        }
+        return MidadPathData(path.ops, out, path.minX, path.minY, path.maxX, path.maxY)
+    }
+}
 
 class MidadGlyphTable(
     val quant: Int,
@@ -96,6 +152,7 @@ class MidadGlyphTable(
     val glyphs: List<MidadGlyph>,
     /** Keyed by `(glyphIdx.toLong() shl 8) or (pieceCount.toLong() and 0xFFL)` -> RTL sub-letter paths. */
     val cutLigatures: Map<Long, List<MidadPathData>>,
+    val atoms: List<MidadAtom> = emptyList(),
 ) {
     fun cutPieces(glyphIdx: Int, letterCount: Int): List<MidadPathData>? =
         cutLigatures[cutKey(glyphIdx, letterCount)]
@@ -118,6 +175,7 @@ data class MidadGlyphStep(
 ) {
     val isMark: Boolean get() = (flags and 1) != 0
     val isLigature: Boolean get() = (flags and 2) != 0
+    val colrRuleId: Int get() = (flags ushr 4) and 0x0F
 }
 
 data class MidadUniqueWord(
@@ -128,11 +186,14 @@ data class MidadUniqueWord(
     val maxX: Float,
     val maxY: Float,
     val steps: List<MidadGlyphStep>,
+    val elasticity: Int = 0,
+    val ss01AltIdx: Int = 0,
 )
 
 data class MidadAyahToken(
     val uniqueWordIdx: Int,
     val tokenType: MidadTokenType,
+    val waqfCode: Int = 0,
 )
 
 data class MidadAyahRun(
@@ -170,6 +231,8 @@ data class MidadPageLine(
     val contentRight: Float,
     val firstWordIdx: Int,
     val wordCount: Int,
+    val topSkyline: FloatArray = FloatArray(0),
+    val bottomSkyline: FloatArray = FloatArray(0),
 )
 
 data class MidadPageWord(
@@ -187,6 +250,16 @@ data class MidadPageWord(
     val maxY: Float,
     val firstGlyphIdx: Int,
     val glyphCount: Int,
+    val waqfCode: Int = 0,
+)
+
+data class MidadMarginalia(
+    val kind: Int, // 1=RUB_EL_HIZB, 2=RUKU, 3=SAJDAH, 4=JUZ_CORNER, 5=MANZIL
+    val unitNo: Int,
+    val subQuarter: Int,
+    val anchorLine: Int,
+    val surah: Int,
+    val ayah: Int,
 )
 
 data class MidadPlacedGlyph(
@@ -200,6 +273,7 @@ data class MidadPlacedGlyph(
 ) {
     val isMark: Boolean get() = (flags and 1) != 0
     val isLigature: Boolean get() = (flags and 2) != 0
+    val colrRuleId: Int get() = (flags ushr 4) and 0x0F
 }
 
 class MidadPage(
@@ -210,6 +284,7 @@ class MidadPage(
     val lines: List<MidadPageLine>,
     val words: List<MidadPageWord>,
     val glyphs: List<MidadPlacedGlyph>,
+    val marginalia: List<MidadMarginalia> = emptyList(),
 )
 
 data class MidadTajweedSpan(
@@ -255,4 +330,71 @@ object MidadTajweedPalette {
         12 -> if (isDark) "#F472B6" else "#FF0080"
         else -> RULES[ruleId]?.let { if (isDark) it.darkHex else it.lightHex }
     }
+
+    /** Colorblind-safe geometric glyph marker keys placed above rule syllables when accessibility mode is active. */
+    fun patternFor(ruleId: Int): String? = when (ruleId) {
+        1 -> "double_dot"
+        2 -> "diamond"
+        3 -> "triangle"
+        4 -> "wave"
+        5 -> "slash_bar"
+        6 -> "hollow_ring"
+        7 -> "short_bar"
+        8 -> "double_bar"
+        else -> null
+    }
 }
+
+data class MidadChromeItem(
+    val key: String,
+    val kind: Int,
+    val path: MidadPathData,
+)
+
+class MidadChromePack(
+    val quant: Int,
+    val items: List<MidadChromeItem>,
+) {
+    private val byKey: Map<String, MidadChromeItem> by lazy { items.associateBy { it.key } }
+    fun item(key: String): MidadChromeItem? = byKey[key]
+    fun surahBanner(surahNo: Int): MidadChromeItem? = byKey["surah_${surahNo.toString().padStart(3, '0')}"]
+}
+
+data class MidadWordTimingSegment(val wordPos1: Int, val startMs: Int, val endMs: Int)
+data class MidadVerseTiming(val surah: Int, val ayah: Int, val startMs: Int, val endMs: Int, val segments: List<MidadWordTimingSegment>)
+
+class MidadAudioTimingsPack(
+    val reciter: String,
+    val verses: List<MidadVerseTiming>,
+) {
+    private val byAyah: Map<Int, MidadVerseTiming> by lazy { verses.associateBy { it.surah * 1000 + it.ayah } }
+    fun verse(surah: Int, ayah: Int): MidadVerseTiming? = byAyah[surah * 1000 + ayah]
+}
+
+data class MidadMutashabihatOcc(val surah: Int, val ayah: Int, val wStart1: Int, val wEnd1: Int)
+data class MidadMutashabihatGroup(val phraseId: Int, val anchorSurah: Int, val anchorAyah: Int, val occurrences: List<MidadMutashabihatOcc>)
+
+class MidadStudyPack(
+    val roots: List<String>,
+    val wordRoots: Map<Long, Int>,
+    val mutashabihat: List<MidadMutashabihatGroup>,
+    val riwayahDiffs: Map<String, Map<Long, Int>>,
+) {
+    fun rootForWord(surah: Int, ayah: Int, wordPos: Int): String? {
+        val idx = wordRoots[WordKeyPacked.of(surah, ayah, wordPos).packed] ?: return null
+        return roots.getOrNull(idx)
+    }
+
+    fun diffKindForWord(riwayah: String, surah: Int, ayah: Int, wordPos: Int): Int =
+        riwayahDiffs[riwayah]?.get(WordKeyPacked.of(surah, ayah, wordPos).packed) ?: 0
+}
+
+data class MidadSlugAtomDesc(val width: Float, val height: Float, val hBands: Int, val vBands: Int, val hStart: Int, val vStart: Int)
+
+class MidadSlugBuffer(
+    val atoms: List<MidadSlugAtomDesc>,
+    val bandRefStarts: IntArray,
+    val bandRefCounts: IntArray,
+    val curveFloats: FloatArray, // 6 floats per curve: p0x, p0y, p1x, p1y, p2x, p2y
+    val bandRefs: IntArray,
+)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
 import json
@@ -10,14 +11,41 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from .codec_writer import encode_mat1, encode_mrm1
 from .font_catalog import (
     ASSETS_DIR,
+    EXTERNAL_RIWAYAT_DIR,
+    EXTERNAL_STUDY_DIR,
+    KHUSHU_AUDIO_DB,
     KHUSHU_QURAN_CORE_DB,
     MPREA_QUL_DIR,
+    REPO_ROOT,
 )
 
 AYAH_NUMBER_RE = re.compile(r"^[\u0660-\u0669\u06f0-\u06f9\u06dd\u06d6-\u06ed\ufeff\u200e\u200f\s]+$")
 WAQF_ONLY_RE = re.compile(r"^[\u06d6-\u06ed\u0615\u0617-\u061a\u08d4-\u08e1\ue000-\uf8ff\s]+$")
+ARABIC_DIACRITIC_RE = re.compile(r"[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u08d3-\u08ff]")
+
+# 7 canonical Waqf rules mapped directly from Unicode pause marks
+WAQF_CHAR_TO_CODE: dict[str, int] = {
+    "\u06d8": 1,  # Small High Meem Initial Form (Waqf Lazim - Compulsory stop)
+    "\u06d9": 2,  # Small High Lam Alef (La - Prohibited stop)
+    "\u06da": 3,  # Small High Jeem (Jaiz - Permissible stop)
+    "\u06d6": 4,  # Small High Sad with Lam with Alef Maksura (Sila / Wasl Awla - Continue preferred)
+    "\u06d7": 5,  # Small High Qaf with Lam with Alef Maksura (Qila / Waqf Awla - Stop preferred)
+    "\u06db": 6,  # Small High Three Dots (Mu'anaqah - Embracing stop)
+    "\u06dc": 7,  # Small High Seen (Saktah - Brief breath-hold pause)
+}
+
+WAQF_GLOSSARY: tuple[dict, ...] = (
+    {"code": 1, "key": "lazim", "symbol": "مـ", "name": "Waqf Lazim (Compulsory Stop)", "rule": "Stopping is mandatory to preserve intended meaning."},
+    {"code": 2, "key": "mamnu", "symbol": "لا", "name": "La Waqf (Prohibited Stop)", "rule": "Do not stop here because the grammatical clause continues."},
+    {"code": 3, "key": "jaiz", "symbol": "ج", "name": "Waqf Jaiz (Permissible)", "rule": "Stopping or continuing are equally permissible."},
+    {"code": 4, "key": "wasl_awla", "symbol": "صلے", "name": "Al-Wasl Awla (Continuation Preferred)", "rule": "Continuing recitation is preferred, though pausing for breath is allowed."},
+    {"code": 5, "key": "waqf_awla", "symbol": "قلے", "name": "Al-Waqf Awla (Stop Preferred)", "rule": "Stopping here is preferred over continuing."},
+    {"code": 6, "key": "muanaqah", "symbol": "ۛ", "name": "Waqf Mu'anaqah (Embracing Stop)", "rule": "Pause at one of the paired three-dot marks, not both."},
+    {"code": 7, "key": "saktah", "symbol": "س", "name": "Saktah (Silent Pause)", "rule": "Brief 1–2 beat pause without taking a breath."},
+)
 RULE_TAG_RE = re.compile(r'<rule\s+class=(?:"([^"]+)"|\'([^\']+)\'|([^\s>]+))[^>]*>(.*?)</rule>', re.S)
 STRIP_TAGS_RE = re.compile(r"<[^>]+>")
 
@@ -72,6 +100,14 @@ TAJWEED_RULE_META: tuple[dict, ...] = (
     {"id": 9, "key": "laam_shamsiyah", "name": "Laam Shamsiyah", "light": "#6B7280", "dark": "#9CA3AF"},
     {"id": 10, "key": "silent", "name": "Silent / Hamzatul Wasl", "light": "#9CA3AF", "dark": "#6B7280"},
 )
+
+
+def classify_waqf_code(text: str) -> int:
+    for ch in text:
+        code = WAQF_CHAR_TO_CODE.get(ch)
+        if code is not None:
+            return code
+    return 0
 
 
 def classify_token(text: str, is_last_in_ayah: bool = False) -> str:
@@ -212,9 +248,19 @@ def build_s0_database(output_path: Path | None = None) -> S0Report:
             word_key TEXT NOT NULL,
             token_type TEXT NOT NULL,
             text TEXT NOT NULL,
+            waqf_code INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (script_code, ayah_id, word_index)
         );
         CREATE INDEX idx_words_key ON words (script_code, word_key);
+
+        CREATE TABLE riwayah_diffs (
+            riwayah_code TEXT NOT NULL,
+            surah_no INTEGER NOT NULL,
+            ayah_no INTEGER NOT NULL,
+            word_pos INTEGER NOT NULL,
+            diff_kind INTEGER NOT NULL, -- 1=tashkeel/vocalization diff, 2=rasm/letter diff
+            PRIMARY KEY (riwayah_code, surah_no, ayah_no, word_pos)
+        );
 
         CREATE TABLE mushaf_lines (
             mushaf_code TEXT NOT NULL,
@@ -308,9 +354,10 @@ def build_s0_database(output_path: Path | None = None) -> S0Report:
             key = f"{surah}:{ayah}:{wi + 1}"
             is_last = wi == by_ayah_max[aid]
             ttype = classify_token(txt, is_last_in_ayah=is_last)
+            wcode = classify_waqf_code(txt)
             h.update(f"{key}={txt}\n".encode("utf-8"))
-            batch.append((code, aid, surah, ayah, wi, key, ttype, txt))
-        dst.executemany("INSERT INTO words VALUES (?,?,?,?,?,?,?,?)", batch)
+            batch.append((code, aid, surah, ayah, wi, key, ttype, txt, wcode))
+        dst.executemany("INSERT INTO words VALUES (?,?,?,?,?,?,?,?,?)", batch)
         digest = h.hexdigest()
         dst.execute(
             "INSERT INTO scripts VALUES (?,?,?,?)",
@@ -468,6 +515,128 @@ def build_s0_database(output_path: Path | None = None) -> S0Report:
         dst.executemany("INSERT INTO mushaf_lines VALUES (?,?,?,?,?,?,?,?,?,?)", p13_batch)
         mushaf_counts["indopak_13"] = len(p13_batch)
 
+    # Ingest KFGQPC multi-Riwayah JSONs (Warsh, Qaloon, Al-Douri, Shu'bah) when synced
+    uthmani_by_ayah: dict[int, list[str]] = {}
+    for aid, txt, tt in dst.execute(
+        "SELECT ayah_id, text, token_type FROM words WHERE script_code='uthmani' ORDER BY ayah_id, word_index"
+    ):
+        if tt == "word":
+            uthmani_by_ayah.setdefault(aid, []).append(txt)
+
+    riwayah_meta = [
+        ("warsh", "warsh_kfgqpc", "Warsh 'an Nafi' (KFGQPC)", "warsh.json"),
+        ("qaloon", "qaloon_kfgqpc", "Qaloon 'an Nafi' (KFGQPC)", "qaloon.json"),
+        ("douri", "douri_kfgqpc", "Al-Douri 'an Abi 'Amr (KFGQPC)", "douri.json"),
+        ("shouba", "shouba_kfgqpc", "Shu'bah 'an 'Asim (KFGQPC)", "shouba.json"),
+    ]
+    diff_rows: list[tuple[str, int, int, int, int]] = []
+    for rcode, scode, dname, fname in riwayah_meta:
+        jpath = EXTERNAL_RIWAYAT_DIR / fname
+        if not jpath.exists():
+            continue
+        raw_recs = json.loads(jpath.read_text("utf-8"))
+        r_rows: list[tuple[int, int, str]] = []
+        # Group page lines sequentially from KFGQPC page + line_start..line_end fields
+        page_spans: dict[int, list[tuple[int, list[str], int, int, int]]] = {}
+        seen_ayahs: dict[int, int] = {}
+        for rec in raw_recs:
+            s_no = int(rec["sura_no"])
+            a_no = int(rec["aya_no"])
+            aid = s_no * 1000 + a_no
+            seen_ayahs[aid] = seen_ayahs.get(aid, 0) + 1
+            if seen_ayahs[aid] > 1:
+                continue
+            txt_clean = rec["aya_text"].replace("\xa0", " ").replace("\u200b", "").replace("\ufeff", "").strip()
+            toks = [t for t in txt_clean.split() if t]
+            if not toks:
+                continue
+            for wi, tok in enumerate(toks):
+                r_rows.append((aid, wi, tok))
+
+            # Compare non-marker words vs Hafs Uthmani for Riwayah diff spans
+            hafs_toks = uthmani_by_ayah.get(aid, [])
+            r_words = [t for t in toks[:-1]] if AYAH_NUMBER_RE.match(toks[-1]) else toks
+            if hafs_toks and len(hafs_toks) == len(r_words):
+                for idx, (rw, hw) in enumerate(zip(r_words, hafs_toks)):
+                    if rw != hw:
+                        rw_base = ARABIC_DIACRITIC_RE.sub("", rw)
+                        hw_base = ARABIC_DIACRITIC_RE.sub("", hw)
+                        dk = 2 if rw_base != hw_base else 1
+                        diff_rows.append((rcode, s_no, a_no, idx + 1, dk))
+
+            p_raw = str(rec.get("page", "1")).split("-")[0].strip()
+            p_no = int(p_raw) if p_raw.isdigit() else 1
+            l_start = max(1, min(15, int(rec.get("line_start") or 1)))
+            l_end = max(l_start, min(15, int(rec.get("line_end") or l_start)))
+            page_spans.setdefault(p_no, []).append((aid, toks, l_start, l_end, s_no))
+
+        insert_script(scode, dname, r_rows)
+
+        # Apportion each ayah's words proportionally across [l_start .. l_end] lines in reading order
+        mlines_by_key: dict[tuple[str, int, int], list] = {}
+        for p_no, ay_list in sorted(page_spans.items()):
+            for idx_a, (aid, toks, ls, le, sno) in enumerate(ay_list):
+                if aid % 1000 == 1 and sno != 9 and ls >= 2:
+                    hdr_line = ls - 1
+                    hdr_key = (scode, p_no, hdr_line)
+                    if hdr_key not in mlines_by_key:
+                        mlines_by_key[hdr_key] = [scode, p_no, hdr_line, "surah_name", 1, None, None, None, None, sno]
+                if ls == le or len(toks) == 1:
+                    chunks = [(ls, 0, len(toks) - 1)]
+                else:
+                    prev_ends_on_ls = idx_a > 0 and ay_list[idx_a - 1][3] == ls
+                    next_starts_on_le = idx_a + 1 < len(ay_list) and ay_list[idx_a + 1][2] == le
+                    line_range = list(range(ls, le + 1))
+                    slots = []
+                    for ln in line_range:
+                        w_slot = 1.0
+                        if ln == ls and prev_ends_on_ls:
+                            w_slot = 0.5
+                        elif ln == le and next_starts_on_le:
+                            w_slot = 0.5
+                        slots.append(w_slot)
+                    tot_slot = sum(slots)
+                    word_weights = [float(len(ARABIC_DIACRITIC_RE.sub("", t))) + 1.5 for t in toks]
+                    tot_ww = sum(word_weights)
+                    chunks = []
+                    w_cursor = 0
+                    cum_slot = 0.0
+                    cum_ww = 0.0
+                    for i_ln, (ln, w_slot) in enumerate(zip(line_range, slots)):
+                        if i_ln == len(line_range) - 1:
+                            if w_cursor < len(toks):
+                                chunks.append((ln, w_cursor, len(toks) - 1))
+                            break
+                        cum_slot += w_slot
+                        target_ww = tot_ww * (cum_slot / tot_slot)
+                        start_wi = w_cursor
+                        while w_cursor < len(toks) - (len(line_range) - 1 - i_ln):
+                            if w_cursor > start_wi and cum_ww >= target_ww:
+                                break
+                            cum_ww += word_weights[w_cursor]
+                            w_cursor += 1
+                        if w_cursor > start_wi:
+                            chunks.append((ln, start_wi, w_cursor - 1))
+
+                for ln, wi0, wi1 in chunks:
+                    lkey = (scode, p_no, ln)
+                    existing = mlines_by_key.get(lkey)
+                    if existing is None or existing[3] != "ayah":
+                        mlines_by_key[lkey] = [
+                            scode, p_no, ln, "ayah", 1 if p_no <= 2 else 0, aid, wi0, aid, wi1, sno
+                        ]
+                    else:
+                        existing[7] = aid
+                        existing[8] = wi1
+
+        if mlines_by_key:
+            rows_out = [tuple(mlines_by_key[k]) for k in sorted(mlines_by_key.keys())]
+            dst.executemany("INSERT OR IGNORE INTO mushaf_lines VALUES (?,?,?,?,?,?,?,?,?,?)", rows_out)
+            mushaf_counts[scode] = len(rows_out)
+
+    if diff_rows:
+        dst.executemany("INSERT OR IGNORE INTO riwayah_diffs VALUES (?,?,?,?,?)", diff_rows)
+
     dst.commit()
     total_taj_words = dst.execute("SELECT COUNT(DISTINCT word_key) FROM tajweed_spans").fetchone()[0]
     total_taj_spans = dst.execute("SELECT COUNT(*) FROM tajweed_spans").fetchone()[0]
@@ -484,9 +653,132 @@ def build_s0_database(output_path: Path | None = None) -> S0Report:
     )
 
 
+def export_study_sidecars(s0_path: Path | None = None) -> dict:
+    """Export compact MAT1 audio word timings, MRM1 morphology roots + mutashabihat + Riwayah diffs, and Waqf glossary."""
+    if s0_path is None:
+        s0_path = ASSETS_DIR / "s0_canonical.db"
+    study_dir = REPO_ROOT / "packs" / "study"
+    timings_dir = study_dir / "timings"
+    timings_dir.mkdir(parents=True, exist_ok=True)
+
+    s0 = sqlite3.connect(s0_path)
+    roots_list: list[str] = []
+    root_idx_map: dict[str, int] = {}
+    word_roots: list[tuple[int, int, int, int]] = []
+    seen_wr: set[tuple[int, int, int]] = set()
+
+    morph_file = EXTERNAL_STUDY_DIR / "quran-morphology.txt"
+    if morph_file.exists():
+        root_re = re.compile(r"ROOT:([^\|\t\s]+)")
+        for line in morph_file.read_text("utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) < 4:
+                continue
+            m = root_re.search(parts[3])
+            if not m:
+                continue
+            coord = parts[0].split(":")
+            if len(coord) < 3:
+                continue
+            s, a, wp = int(coord[0]), int(coord[1]), int(coord[2])
+            if (s, a, wp) in seen_wr:
+                continue
+            seen_wr.add((s, a, wp))
+            root_str = m.group(1)
+            ridx = root_idx_map.get(root_str)
+            if ridx is None:
+                ridx = len(roots_list)
+                roots_list.append(root_str)
+                root_idx_map[root_str] = ridx
+            word_roots.append((s, a, wp, ridx))
+
+    qdb = sqlite3.connect(KHUSHU_QURAN_CORE_DB)
+    phrase_occs: dict[int, list[tuple[int, int, int, int]]] = {}
+    anchors: dict[int, tuple[int, int, int]] = {}
+    for pid, asu, aay, w0, w1 in qdb.execute(
+        "SELECT phrase_id, source_ayah_id/1000, source_ayah_id%1000, source_word_from, source_word_to FROM quran_mutashabihat_phrases"
+    ):
+        anchors[pid] = (asu, aay, int(w0 or 1))
+    for pid, aid, ranges_json, _ in qdb.execute(
+        "SELECT phrase_id, ayah_id, word_ranges, in_ayah_order FROM quran_mutashabihat_phrase_ayah"
+    ):
+        s_o, a_o = aid // 1000, aid % 1000
+        try:
+            spans = json.loads(ranges_json)
+        except Exception:
+            spans = []
+        for ws, we in spans:
+            phrase_occs.setdefault(pid, []).append((s_o, a_o, int(ws), int(we)))
+    mutashabihat_groups = []
+    for pid, occs in sorted(phrase_occs.items()):
+        ans, ana, _ = anchors.get(pid, (occs[0][0], occs[0][1], 1))
+        mutashabihat_groups.append((pid, ans, ana, len(occs), occs))
+    qdb.close()
+
+    diff_rows = s0.execute(
+        "SELECT riwayah_code, surah_no, ayah_no, word_pos, diff_kind FROM riwayah_diffs ORDER BY riwayah_code, surah_no, ayah_no, word_pos"
+    ).fetchall()
+    s0.close()
+
+    mrm1_bytes = encode_mrm1(roots_list, word_roots, mutashabihat_groups, diff_rows)
+    (study_dir / "study.mrm1").write_bytes(mrm1_bytes)
+    (study_dir / "waqf_glossary.json").write_text(json.dumps(list(WAQF_GLOSSARY), indent=2, ensure_ascii=False))
+
+    timings_meta: list[dict] = []
+    if KHUSHU_AUDIO_DB.exists():
+        adb = sqlite3.connect(KHUSHU_AUDIO_DB)
+        rec_names = {
+            rid: (f"{rname} ({rstyle})" if rstyle else rname)
+            for rid, rname, rstyle in adb.execute("SELECT id, reciter, style FROM recitation_reciters").fetchall()
+        } if _has_table(adb, "recitation_reciters") else {}
+        for reciter, blob in adb.execute("SELECT reciter, timing_gz FROM recitation_timings ORDER BY reciter"):
+            parsed = json.loads(gzip.decompress(blob))
+            verses_out = []
+            for ch in parsed.get("chapters", []):
+                sno = int(ch["chapter"])
+                for vs in ch.get("verses", []):
+                    segs = vs.get("segments") or []
+                    if not segs:
+                        continue
+                    v_s = int(vs.get("start_ms", 0))
+                    v_e = int(vs.get("end_ms", v_s))
+                    # Segments in audio.db are 0-based word indices [word_idx, start_ms, end_ms]
+                    norm_segs = [(int(sg[0]) + 1, int(sg[1]), int(sg[2])) for sg in segs]
+                    verses_out.append((sno, int(vs["verse"]), v_s, v_e, norm_segs))
+            if verses_out:
+                mat_bytes = encode_mat1(reciter, verses_out)
+                (timings_dir / f"{reciter}.mat1").write_bytes(mat_bytes)
+                timings_meta.append(
+                    {
+                        "reciter": reciter,
+                        "displayName": rec_names.get(reciter, reciter.replace("_", " ").title()),
+                        "verseCount": len(verses_out),
+                        "bytes": len(mat_bytes),
+                    }
+                )
+        adb.close()
+
+    idx = {
+        "roots": len(roots_list),
+        "wordRoots": len(word_roots),
+        "mutashabihatPhrases": len(mutashabihat_groups),
+        "riwayahDiffs": len(diff_rows),
+        "mrm1Bytes": len(mrm1_bytes),
+        "timings": timings_meta,
+    }
+    (study_dir / "index.json").write_text(json.dumps(idx, indent=2, ensure_ascii=False))
+    return idx
+
+
+def _has_table(conn: sqlite3.Connection, table_name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)).fetchone() is not None
+
+
 if __name__ == "__main__":
     rep = build_s0_database()
     print("S0 DB built:", rep.db_path)
     print("Scripts:", rep.scripts)
     print("Mushafs:", rep.mushafs)
     print("Tajweed words:", rep.tajweed_words, "total spans:", rep.tajweed_spans)
+    study_info = export_study_sidecars(rep.db_path)
+    print("Study sidecars:", study_info)

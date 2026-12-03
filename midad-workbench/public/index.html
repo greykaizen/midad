@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MIDAD (مِداد) — Quran Vector Rendering Workbench</title>
+  <title>MIDAD v2 (مِداد) — Vector Typography &amp; WebGL2 Slug Lab</title>
   <style>
     :root {
       --bg: #0f141b;
@@ -21,16 +21,16 @@
       background: var(--bg);
       color: var(--text);
       display: grid;
-      grid-template-columns: 320px 1fr;
+      grid-template-columns: 340px 1fr;
       min-height: 100vh;
     }
     aside {
       background: var(--panel);
       border-right: 1px solid var(--border);
-      padding: 16px;
+      padding: 14px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
       overflow-y: auto;
       position: sticky;
       top: 0;
@@ -41,31 +41,28 @@
       align-items: baseline;
       justify-content: space-between;
       border-bottom: 1px solid var(--border);
-      padding-bottom: 10px;
+      padding-bottom: 8px;
     }
     .brand h1 { margin: 0; font-size: 16px; letter-spacing: 0.04em; color: var(--accent); }
-    .brand span { font-size: 12px; color: var(--muted); }
-    .group { display: flex; flex-direction: column; gap: 6px; }
-    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .brand span { font-size: 11px; color: var(--muted); }
+    .group { display: flex; flex-direction: column; gap: 5px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     select, input[type="number"], input[type="range"], button {
       background: #0d1218;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 6px 8px;
-      font-size: 13px;
+      padding: 5px 8px;
+      font-size: 12px;
     }
-    button {
-      cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease;
-    }
+    button { cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
     button:hover { border-color: var(--accent); background: var(--accent-dim); }
     button.primary { background: var(--accent); color: #052e16; font-weight: 600; border-color: var(--accent); }
     .chips { display: flex; flex-wrap: wrap; gap: 4px; }
     .chip {
       font-size: 11px;
-      padding: 4px 7px;
+      padding: 3px 7px;
       border-radius: 999px;
       border: 1px solid var(--border);
       cursor: pointer;
@@ -77,12 +74,12 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      padding: 20px;
-      gap: 12px;
+      padding: 16px;
+      gap: 10px;
     }
     .hud {
       width: 100%;
-      max-width: 960px;
+      max-width: 1120px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -97,16 +94,37 @@
     }
     .hud strong { color: var(--text); }
     .stage {
+      position: relative;
       background: #090d12;
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 12px;
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     }
+    .canvas-stack { position: relative; display: inline-block; }
     canvas { display: block; cursor: pointer; border-radius: 8px; }
+    #slugCanvas {
+      position: absolute;
+      left: 0;
+      top: 0;
+      pointer-events: none;
+      display: none;
+    }
+    #loupeCanvas {
+      position: fixed;
+      width: 180px;
+      height: 180px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      box-shadow: 0 12px 30px rgba(0,0,0,0.65);
+      pointer-events: none;
+      display: none;
+      z-index: 50;
+      background: #000;
+    }
     .inspector {
       width: 100%;
-      max-width: 960px;
+      max-width: 1120px;
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -116,32 +134,55 @@
       justify-content: space-between;
       align-items: center;
       gap: 12px;
+      flex-wrap: wrap;
     }
     .legend {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 4px 8px;
       font-size: 11px;
-      margin-top: 4px;
+      margin-top: 2px;
     }
     .legend-item { display: flex; align-items: center; gap: 5px; color: var(--muted); }
     .swatch { width: 9px; height: 9px; border-radius: 2px; flex-shrink: 0; }
-    .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
   </style>
 </head>
 <body>
   <aside>
     <div class="brand">
-      <h1>MIDAD مِداد</h1>
-      <span>KMP + Canvas2D</span>
+      <h1>MIDAD v2 مِداد</h1>
+      <span>KMP + Slug Lab</span>
     </div>
 
     <div class="group">
-      <label>Render Mode</label>
+      <label>Render Surface</label>
       <div class="chips" id="surfaceModeChips">
         <button class="chip active" data-surface="mushaf">Mushaf Page</button>
         <button class="chip" data-surface="ayah">Ayah Flow</button>
         <button class="chip" data-surface="qvp">Raw QVP1</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="group">
+        <label>Renderer Backend</label>
+        <select id="backendSelect">
+          <option value="cached2d">Cached2D (Offscreen)</option>
+          <option value="slug">WebGL2 Slug Shader</option>
+          <option value="canvas2d">Canvas2D Direct</option>
+        </select>
+      </div>
+      <div class="group">
+        <label>Theme Preset</label>
+        <select id="themeSelect">
+          <option value="paper">Warm Paper</option>
+          <option value="light">Crisp White</option>
+          <option value="sepia">Sepia Aged</option>
+          <option value="dark">Dark Slate</option>
+          <option value="amoled">AMOLED</option>
+          <option value="emerald">Emerald Night</option>
+        </select>
       </div>
     </div>
 
@@ -151,9 +192,9 @@
     </div>
 
     <div class="group" id="pageGroup">
-      <label>Mushaf Page</label>
+      <label>Mushaf Page (Khatmah: <a href="#" id="khatmahLink" style="color:var(--accent)">Jump / Save</a>)</label>
       <div class="row">
-        <input id="pageInput" type="number" min="1" max="604" value="1" />
+        <input id="pageInput" type="number" min="1" max="847" value="1" />
         <div style="display:flex;gap:4px">
           <button id="prevPageBtn" style="flex:1">Prev</button>
           <button id="nextPageBtn" style="flex:1">Next</button>
@@ -191,66 +232,74 @@
           <option value="FITTED">Fitted</option>
           <option value="PRINTED">Printed</option>
           <option value="ADAPTIVE">Adaptive</option>
+          <option value="RTL_FACING_SPREAD">2-Page RTL Spread</option>
         </select>
       </div>
       <div class="group">
-        <label>Theme</label>
-        <select id="themeSelect">
-          <option value="paper">Warm Paper</option>
-          <option value="light">Light</option>
-          <option value="sepia">Sepia</option>
-          <option value="dark">Dark</option>
-          <option value="amoled">AMOLED</option>
+        <label>Compare Riwayah</label>
+        <select id="riwayahSelect">
+          <option value="">None (Hafs)</option>
+          <option value="warsh">Warsh 'an Nafi'</option>
+          <option value="qaloon">Qaloon</option>
+          <option value="douri">Al-Douri</option>
+          <option value="shouba">Shu'bah</option>
         </select>
       </div>
     </div>
 
     <div class="group">
-      <label>Viewport Width (<span id="widthVal">540</span>px)</label>
-      <input id="widthRange" type="range" min="360" max="900" step="20" value="540" />
+      <label>Viewport Width (<span id="widthVal">540</span>px) — Knuth–Plass Scrubber</label>
+      <input id="widthRange" type="range" min="320" max="1200" step="20" value="540" />
+    </div>
+
+    <div class="row">
+      <div class="group">
+        <label>Scale (<span id="scaleVal">1.05</span>)</label>
+        <input id="scaleRange" type="range" min="0.75" max="1.95" step="0.05" value="1.05" />
+      </div>
+      <div class="group">
+        <label>Slug Stem (<span id="stemVal">0.00</span>)</label>
+        <input id="stemWeightRange" type="range" min="-0.15" max="0.25" step="0.02" value="0.00" />
+      </div>
     </div>
 
     <div class="group">
-      <label>Scale / Size (<span id="scaleVal">1.05</span>)</label>
-      <input id="scaleRange" type="range" min="0.75" max="1.95" step="0.05" value="1.05" />
+      <label>Harakat Opacity / Bare Rasm (<span id="harakatVal">1.00</span>)</label>
+      <input id="harakatRange" type="range" min="0.00" max="1.00" step="0.05" value="1.00" />
     </div>
 
-    <div class="toggle-row">
-      <span>Tajweed Colors (Cut Ligatures)</span>
-      <input id="tajweedToggle" type="checkbox" checked />
-    </div>
-    <div class="toggle-row">
-      <span>Ruled Calligraphy Baselines</span>
-      <input id="ruledToggle" type="checkbox" />
-    </div>
-    <div class="toggle-row">
-      <span>Mutashabihat Indicator</span>
-      <input id="mutashabihatToggle" type="checkbox" />
-    </div>
+    <div class="toggle-row"><span>Tajweed Colors (Cut Ligatures + COLR)</span><input id="tajweedToggle" type="checkbox" checked /></div>
+    <div class="toggle-row"><span>Accessible Colorblind Tajweed Symbols</span><input id="accessibleToggle" type="checkbox" /></div>
+    <div class="toggle-row"><span>Two-Tone Harakat Tint</span><input id="twoToneToggle" type="checkbox" /></div>
+    <div class="toggle-row"><span>Knuth–Plass DP + Continuous SCLX/hz</span><input id="kpToggle" type="checkbox" checked /></div>
+    <div class="toggle-row"><span>Ruled Baselines / QVO2 Chrome Borders</span><input id="ruledToggle" type="checkbox" /></div>
+    <div class="toggle-row"><span>Mutashabihat + Root Glow (on click)</span><input id="mutashabihatToggle" type="checkbox" /></div>
+    <div class="toggle-row"><span>Parchment Grain + 8× Split Loupe</span><input id="loupeToggle" type="checkbox" /></div>
 
     <div class="group">
-      <label>Hifz Memorization Mask</label>
+      <label>Hifz Memory Mode &amp; Pacer</label>
       <select id="hifzSelect">
         <option value="NONE">None</option>
         <option value="WORDS">Mask Words (Tap to peek)</option>
         <option value="AYAHS">Mask Ayahs</option>
         <option value="FIRST_LETTER">First Letter Only</option>
       </select>
+      <input id="pacerRange" type="range" min="-1" max="60" step="1" value="-1" title="Hifz Pacer Cutoff Word (-1 = off)" />
     </div>
 
     <div class="group">
-      <label>Recitation Focus Simulator</label>
+      <label>120fps MAT1 Audio Karaoke &amp; Recitation</label>
+      <select id="reciterSelect"></select>
       <div class="row">
-        <button id="recitePrevBtn">Prev Word</button>
-        <button id="reciteNextBtn">Next Word</button>
-      </div>
-      <div class="row">
-        <button id="recitePlayBtn">Play Word-by-Word</button>
-        <button id="reciteClearBtn">Clear Focus</button>
+        <button id="recitePlayBtn">Play Audio Karaoke</button>
+        <button id="reciteClearBtn">Reset Focus</button>
       </div>
     </div>
 
-    <button class="primary" id="exportSvgBtn">Export Crisp Vector SVG</button>
+    <div class="row">
+      <button class="primary" id="exportSvgBtn">Export SVG</button>
+      <button id="exportCardBtn">Quote Card SVG</button>
+    </div>
 
     <div class="group">
       <label>Tajweed Rules</label>
@@ -260,20 +309,25 @@
 
   <main>
     <div class="hud" id="telemetryHud">
-      <span>Engine: <strong>MIDAD1 KMP JS</strong></span>
+      <span>Engine: <strong id="tBackend">MIDAD2 KMP</strong></span>
       <span>Decode: <strong id="tDecode">-</strong></span>
       <span>Layout: <strong id="tLayout">-</strong></span>
       <span>Paint: <strong id="tPaint">-</strong></span>
-      <span>Paths: <strong id="tPaths">-</strong></span>
+      <span>Glyphs: <strong id="tPaths">-</strong></span>
       <span>Words: <strong id="tWords">-</strong></span>
+      <span>Waqt: <strong id="tAudio">-</strong></span>
     </div>
 
     <div class="stage">
-      <canvas id="midadCanvas" width="540" height="760"></canvas>
+      <div class="canvas-stack">
+        <canvas id="midadCanvas" width="540" height="760"></canvas>
+        <canvas id="slugCanvas" width="540" height="760"></canvas>
+      </div>
     </div>
+    <canvas id="loupeCanvas" width="180" height="180"></canvas>
 
     <div class="inspector" id="wordInspector">
-      <span style="color:var(--muted)">Click any Arabic word on the canvas to inspect coordinates, Hifz reveal, and Tajweed rule explanations.</span>
+      <span style="color:var(--muted)">Click any Arabic word to inspect sub-letter Makhraj, triliteral root resonance, Waqf rule, and Tajweed.</span>
     </div>
   </main>
 

@@ -22,6 +22,11 @@ const MIME_MAP: Record<string, string> = {
   ".midad": "application/octet-stream",
   ".mpage": "application/octet-stream",
   ".qvp": "application/octet-stream",
+  ".qvo2": "application/octet-stream",
+  ".mat1": "application/octet-stream",
+  ".mrm1": "application/octet-stream",
+  ".mst1": "application/octet-stream",
+  ".slg1": "application/octet-stream",
 };
 
 let cachedAppBundle: { js: string; builtAt: number } | null = null;
@@ -85,9 +90,31 @@ const server = Bun.serve({
     if (p === "/api/catalog") {
       const catPath = join(PACKS_DIR, "catalog.json");
       const catalog = existsSync(catPath) ? await Bun.file(catPath).json() : { ayah: [], mushaf: [], ornaments: null };
-      const qvpDir = join(ASSETS_DIR, "qvp_external");
-      const qvpSamples = ["001", "002", "042"].filter((x) => existsSync(join(qvpDir, `${x}.qvp`)));
+      const fullQvpDir = join(ASSETS_DIR, "qvp_external", "full_pages");
+      const qvpSamples = existsSync(join(fullQvpDir, "001.qvp"))
+        ? ["001", "002", "003", "042", "255", "604"]
+        : ["001", "002", "042"].filter((x) => existsSync(join(ASSETS_DIR, "qvp_external", `${x}.qvp`)));
       return Response.json({ ...catalog, qvpSamples });
+    }
+    if (p === "/api/slg1") {
+      const relPackDir = (url.searchParams.get("dir") ?? "").replace(/^\/+/, "");
+      const packDir = resolve(PACKS_DIR, relPackDir);
+      if (!packDir.startsWith(PACKS_DIR) || !existsSync(join(packDir, "glyphs.midad"))) {
+        return new Response("Pack not found", { status: 404 });
+      }
+      const slgFile = join(packDir, "glyphs.slg1");
+      if (!existsSync(slgFile)) {
+        const proc = Bun.spawnSync(
+          ["uv", "run", "python", "-c", `from pathlib import Path; from midad_compile.slug_packer import compile_slg1_for_pack_dir; print(compile_slg1_for_pack_dir(Path(${JSON.stringify(packDir)})))`],
+          { cwd: resolve(REPO_ROOT, "midad-compile") }
+        );
+        if (proc.exitCode !== 0 || !existsSync(slgFile)) {
+          return new Response(Buffer.from(proc.stderr).toString() || "SLG1 compile failed", { status: 500 });
+        }
+      }
+      return new Response(Bun.file(slgFile), {
+        headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" },
+      });
     }
     if (p.startsWith("/midad-js/")) {
       return serveStaticUnder(MIDAD_JS_DIR, p.slice("/midad-js/".length));

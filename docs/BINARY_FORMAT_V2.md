@@ -1,0 +1,97 @@
+# MIDAD Binary Pack Specifications (v1 Baseline + v2 Architecture)
+
+All multi-byte integers are **little-endian**. `quant` is fixed-point units per design-coordinate unit (`1` for high-UPM `>= 2000` PUA fonts, `2–10` for smaller fonts). Coordinates use **relative delta + zigzag varint** encoding. Screen coordinates follow **Y-down** convention.
+
+---
+
+## 1. Compatibility Matrix
+
+| Magic | Role | Status | Notes |
+|---|---|---|---|
+| `MAG1` | Glyph Table v1 | Supported | Whole-glyph paths + RTL ligature cut pieces |
+| `MAG2` | **Atomized Glyph Table v2** | v2 Target | Sub-glyph `AtomPool` (`BASE`/`DOT`/`HARAKAT`/`WAQF`/`MEDALLION`), `cu2qu` quadratic curves, MTX implied midpoints, sparse `CFF2 SCLX` `(dx, dy)` morph deltas, optional `Zstd` chunking |
+| `MAR1` | Word Run Pack v1 | Supported | Per-pack UTF-8 words + shaped glyph steps |
+| `MAR2` | **Shared-Dict Word Run Pack v2** | v2 Target | External script UTF-8 table + `ss01`/`sclx` elasticity weights + 16-slice X/Y Skylines + optical protrusion |
+| `MAP1` | Mushaf Page Layout v1 | Supported | Full per-word inline glyph placements |
+| `MAP2` | **Word-Ref Mushaf Page v2** | v2 Target | Class B references `MAR2` unique word variants (`~8×` smaller); Class C links cross-page `MAG2` atoms; carries Ruku/Rub/Sajdah marginalia & Waqf taxonomy |
+| `MAS1` | Tajweed & Span Pack | Extended | Supports Tajweed rules `1..10`, QPC V4 medallions `11..12`, + `RIWAYAH_DIFF` (`20..29`) & Waqf semantics |
+| `QVO2` | **Ornaments & Page Chrome v2** | v2 Target | `quran.ws` `ornaments.qvo` + Surah banners + corner Juz/Hizb medallions + illuminated double page borders |
+| `SLG1` | **Eric Lengyel Slug GPU Buffers** | v2 Target | `Atom`-level spatial `H × V` curve bands + quadratic Bézier control texels (`RGBA32F`/`RG32UI`) |
+| `MAT1` | **Audio Word Timings** | v2 Target | Quantized `[surah, ayah, wordIdx, startMs, endMs]` recitation sync arrays |
+| `MRM1` | **Study Overlays Pack** | v2 Target | `quran_mutashabihat_phrase_ayah` spans + triliteral morphological roots & lemmas |
+
+---
+
+## 2. `MAG2` Layout (Atomized + MTX Implied-Midpoint + Sparse `SCLX` Deltas)
+
+```text
+Header:
+  magic[4]      = "MAG2"
+  version: u16  = 2
+  flags: u16    // bit 0: hasSclxDeltas, bit 1: zstdCompressedPayload, bit 2: crossPageShared
+  quant: u16
+  upem: f32
+  ascender: f32
+  descender: f32
+  atomCount: u32
+  glyphCount: u32
+  cutCount: u32
+
+Payload (raw or zstd-compressed using tradition .zdict):
+  1. AtomPool[atomCount]:
+     - kind: u8           // 0=BASE, 1=DOT, 2=HARAKAT, 3=WAQF_MARK, 4=MEDALLION
+     - windingMeta: u8    // packed (outerLoopCount:4, innerHoleCount:4) for Gate G9
+     - bbox[4]: zigzag    // origin normalized at (0,0) -> (0, 0, w, h)
+     - MTX Curve Stream:
+       - contourCount: varint
+       - opsBits (2-bit packed op flags: MOVE_START / LINE / QUAD / QUAD_IMPLIED_MID)
+       - dx[], dy[] separate streams (relative from prev point, implied midpoints omitted)
+  2. Glyphs[glyphCount]:
+     - nativeGid: u32
+     - variantTag: u16
+     - bbox[4]: zigzag
+     - atomRefCount: varint
+     - AtomRef[]: (atomIdx: varint, offX: zigzag, offY: zigzag)
+     - sclxDeltaFlag: u8  // 0=none, 1=lo(50)+hi(200) point deltas for continuous blend
+       [optional per-point zigzag dx/dy deltas when sclxDeltaFlag == 1]
+  3. CutLigatures[cutCount]:
+     - glyphIdx: varint, pieceCount: u8, sub-piece atom geometries
+```
+
+---
+
+## 3. `MAP2` Word-Reference Layout
+
+```text
+Header:
+  magic[4]      = "MAP2"
+  version: u16  = 2
+  quant: u16
+  pageNumber: u16
+  pageWidth: f32
+  pageHeight: f32
+  flags: u16        // bit 0: wordRefMode (Class B), bit 1: hasMarginalia, bit 2: zstdPayload
+  lineCount: u16
+  wordCount: u16
+  inlineGlyphCount: u32   // 0 for Class B wordRefMode!
+  marginMarkerCount: u16
+
+Lines[]: same line metrics + topSkyline[16], bottomSkyline[16] quantized heights
+Words[]:
+  - surahNo: u16, ayahNo: u16, wordPos: u16
+  - tokenMeta: u8         // low 3 bits = tokenType, high 5 bits = waqfCode (0..7)
+  - refIdx: varint        // wordRefMode -> index in MAR2 uniqueWords; inlineMode -> index in MAP strings
+  - x, y: zigzag
+  - kashidaVariantOrInlineCount: varint
+Marginalia[]:
+  - kind: u8              // 1=RUB_EL_HIZB, 2=RUKU, 3=SAJDAH, 4=JUZ_CORNER, 5=MANZIL
+  - unitNo: u16, subQuarter: u8, anchorLine: u8, surah: u16, ayah: u16
+```
+
+---
+
+## 4. `SLG1` GPU Curve & Spatial Band Buffers
+
+Packed at **`MAG2` Atom granularity** (`~15–35 Q curves` per atom) for minimal fragment shader divergence:
+- **`curveTexels` (`Float32` `RGBA` × `N`):** Stores quadratic segments `(p0x, p0y, p1x, p1y)` with `p2` stored in contiguous strip or paired next texel (`(p2x, p2y, bandTerminate, 0)`).
+- **`bandHeaders` (`Uint32` `RG` × `M`):** `(curveStartOffset, curveCount)` for `B_h` horizontal bands + `B_v` vertical bands per atom, pre-sorted descending by curve `maxX` (horizontal rays) and `maxY` (vertical rays) for early loop termination in GLSL ES 3.0.

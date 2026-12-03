@@ -53,10 +53,12 @@ class MidadPackCodecTest {
     fun decodesDkMadinaMushafPack() {
         val dir = packsRoot().resolve("mushaf/dk_madina_v2")
         val glyphs = MidadPackCodec.decodeMag1(dir.resolve("glyphs.midad").readBytes())
-        val page1 = MidadPackCodec.decodeMap1(dir.resolve("pages/p001.mpage").readBytes())
-        val page42 = MidadPackCodec.decodeMap1(dir.resolve("pages/p042.mpage").readBytes())
+        val runs = MidadPackCodec.decodeMar1(dir.resolve("runs.midad").readBytes())
+        val page1 = MidadPackCodec.decodeMap2(dir.resolve("pages/p001.mpage").readBytes(), runs)
+        val page42 = MidadPackCodec.decodeMap2(dir.resolve("pages/p042.mpage").readBytes(), runs)
 
         assertTrue(glyphs.glyphs.isNotEmpty())
+        assertTrue(glyphs.atoms.isNotEmpty(), "Expected MAG2 atoms on dk_madina_v2")
         assertEquals(1, page1.pageNumber)
         assertTrue(page1.pageWidth > 0f && page1.pageHeight > 0f)
         assertTrue(page1.lines.isNotEmpty())
@@ -81,8 +83,10 @@ class MidadPackCodecTest {
 
         val mushafDir = packsRoot().resolve("mushaf/indopak_15_nastaleeq")
         val mGlyphs = MidadPackCodec.decodeMag1(mushafDir.resolve("glyphs.midad").readBytes())
-        val p1 = MidadPackCodec.decodeMap1(mushafDir.resolve("pages/p001.mpage").readBytes())
+        val mRuns = MidadPackCodec.decodeMar1(mushafDir.resolve("runs.midad").readBytes())
+        val p1 = MidadPackCodec.decodeMap2(mushafDir.resolve("pages/p001.mpage").readBytes(), mRuns)
         assertTrue(mGlyphs.glyphs.isNotEmpty())
         assertTrue(p1.words.isNotEmpty())
+        assertTrue(p1.glyphs.isNotEmpty())
     }
 }

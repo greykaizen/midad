@@ -34,6 +34,14 @@ const CASES: ShotCase[] = [
   { name: "20_ayah_dk_old_madina_fatihah", query: "mode=ayah&font=dk_old_madina&surah=1&startAyah=1&endAyah=7&theme=paper&tajweed=1&width=600&scale=1.2" },
   { name: "21_ayah_noto_nastaliq_fatihah", query: "mode=ayah&font=noto_nastaliq_clean&surah=1&startAyah=1&endAyah=7&theme=paper&ruled=1&width=600&scale=1.2" },
   { name: "22_ayah_kfgqpc_uthman_taha_sajdah", query: "mode=ayah&font=kfgqpc_uthman_taha&surah=96&startAyah=19&endAyah=19&theme=paper&width=600&scale=1.2" },
+  { name: "23_v2_book_spread_dk_madina_v2", query: "mode=mushaf&edition=dk_madina_v2&page=1&layout=RTL_FACING_SPREAD&theme=paper&tajweed=1&width=980" },
+  { name: "24_v2_webgl2_slug_dk_madina", query: "mode=ayah&backend=slug&font=dk_madina_v2&surah=1&startAyah=1&endAyah=7&theme=paper&tajweed=1&width=640&scale=1.2" },
+  { name: "25_v2_amiri_colored_emerald", query: "mode=ayah&font=amiri_quran_colored&surah=1&startAyah=1&endAyah=7&theme=emerald&tajweed=1&width=640&scale=1.2" },
+  { name: "26_v2_kfgqpc_warsh_p1", query: "mode=mushaf&edition=madinah_warsh&page=1&layout=FITTED&theme=paper&width=640" },
+  { name: "27_v2_lpmq_indonesia_accessible", query: "mode=ayah&font=lpmq_indonesia&surah=1&startAyah=1&endAyah=7&theme=paper&tajweed=1&accessible=1&twoTone=1&harakat=0.75&width=640&scale=1.2" },
+  { name: "28_v2_bare_rasm_noor_e_huda", query: "mode=ayah&font=noor_e_huda&surah=112&startAyah=1&endAyah=4&theme=sepia&harakat=0.0&width=600&scale=1.25" },
+  { name: "29_v2_pdms_saleem_kursi", query: "mode=ayah&font=pdms_saleem&surah=2&startAyah=255&endAyah=255&theme=paper&tajweed=1&ruled=1&width=640&scale=1.2" },
+  { name: "30_v2_indopak_13_dk_p1", query: "mode=mushaf&edition=indopak_13_dk&page=1&layout=FITTED&theme=paper&ruled=1&width=640" },
 ];
 
 class CdpClient {
@@ -112,7 +120,10 @@ async function main() {
       "/usr/bin/chromium",
       "--headless=new",
       "--no-sandbox",
-      "--disable-gpu",
+      "--enable-webgl",
+      "--use-gl=angle",
+      "--use-angle=swiftshader-webgl",
+      "--enable-unsafe-swiftshader",
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${profileDir}`,
       "--window-size=1280,1080",
@@ -180,6 +191,12 @@ async function main() {
       );
       const outPath = resolve(SHOTS_DIR, `${c.name}.png`);
       writeFileSync(outPath, Buffer.from(shot.data, "base64"));
+      if (c.name.includes("webgl2_slug")) {
+        const slugTelemetry = await cdp.evalJs("document.getElementById('tBackend')?.textContent ?? ''");
+        if (!String(slugTelemetry).includes("WebGL2 Slug")) {
+          throw new Error(`Expected WebGL2 Slug active on ${c.name}, got ${slugTelemetry}`);
+        }
+      }
       console.log(`Captured ${c.name}.png (${Math.round(rect.w)}x${Math.round(rect.h)})`);
     }
 

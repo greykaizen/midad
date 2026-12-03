@@ -55,8 +55,11 @@ class MidadLayoutAndSvgTest {
 
         for (edition in listOf("dk_madina_v2", "uthmani_hafs", "indopak_15_nastaleeq", "kfqpc_v1")) {
             val mdir = root.resolve("packs/mushaf/$edition")
-            val glyphs = MidadPackCodec.decodeMag1(mdir.resolve("glyphs.midad").readBytes())
-            val page = MidadPackCodec.decodeMap1(mdir.resolve("pages/p001.mpage").readBytes())
+            val pagedGlyphs = mdir.resolve("pages/p001.glyphs.midad")
+            val glyphs = MidadPackCodec.decodeMag1((if (pagedGlyphs.exists()) pagedGlyphs else mdir.resolve("glyphs.midad")).readBytes())
+            val runsFile = mdir.resolve("runs.midad")
+            val runs = if (runsFile.exists()) MidadPackCodec.decodeMar1(runsFile.readBytes()) else null
+            val page = MidadPackCodec.decodeMap2(mdir.resolve("pages/p001.mpage").readBytes(), runs)
             val spansFile = mdir.resolve("spans.midad")
             val tajweed = if (spansFile.exists() && edition != "kfqpc_v1") {
                 MidadPackCodec.decodeMas1(spansFile.readBytes())

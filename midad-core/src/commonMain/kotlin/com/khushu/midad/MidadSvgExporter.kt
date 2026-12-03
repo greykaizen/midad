@@ -46,6 +46,7 @@ object MidadSvgExporter {
         scene: MidadLayoutEngine.RenderScene,
         primaryGlyphs: MidadGlyphTable,
         ornaments: MidadGlyphTable? = null,
+        chromePack: MidadChromePack? = null,
     ): String {
         val sb = StringBuilder(32_768)
         val wStr = fmt(scene.width)
@@ -80,11 +81,17 @@ object MidadSvgExporter {
 
         val primaryCache = HashMap<Int, String>()
         val ornamentCache = HashMap<Int, String>()
+        val chromeCache = HashMap<Int, String>()
         val cutCache = HashMap<Long, String>()
 
         for (gd in scene.glyphs) {
             if (gd.alpha <= 0.005f) continue
-            val d = if (gd.sourceKind == 1 && ornaments != null) {
+            val d = if (gd.sourceKind == 2 && chromePack != null) {
+                chromeCache.getOrPut(gd.glyphIdx) {
+                    val item = chromePack.items.getOrNull(gd.glyphIdx)
+                    if (item != null) pathToSvgD(item.path) else ""
+                }
+            } else if (gd.sourceKind == 1 && ornaments != null) {
                 ornamentCache.getOrPut(gd.glyphIdx) { pathToSvgD(ornaments.glyphs[gd.glyphIdx].path) }
             } else if (gd.cutPieceIdx >= 0) {
                 val ck = (MidadGlyphTable.cutKey(gd.glyphIdx, gd.clusterLetterCount) shl 8) or gd.cutPieceIdx.toLong()
@@ -94,13 +101,16 @@ object MidadSvgExporter {
                     pathToSvgD(p)
                 }
             } else {
-                primaryCache.getOrPut(gd.glyphIdx) { pathToSvgD(primaryGlyphs.glyphs[gd.glyphIdx].path) }
+                primaryCache.getOrPut(gd.glyphIdx) {
+                    val g = primaryGlyphs.glyphs[gd.glyphIdx]
+                    pathToSvgD(g.interpolatePath(gd.sclx))
+                }
             }
             if (d.isEmpty()) continue
             val col = normalizeColorHex(gd.colorHex)
             val totalAlpha = col.second * gd.alpha
             sb.append("  <path transform=\"translate(").append(fmt(gd.x)).append(',')
-                .append(fmt(gd.y)).append(") scale(").append(fmt4(gd.scale))
+                .append(fmt(gd.y)).append(") scale(").append(fmt4(gd.scaleX)).append(',').append(fmt4(gd.scale))
                 .append(")\" fill=\"").append(col.first).append("\"")
             if (totalAlpha < 0.999f) sb.append(" fill-opacity=\"").append(fmt(totalAlpha)).append("\"")
             sb.append(" d=\"").append(d).append("\"/>\n")
@@ -108,6 +118,36 @@ object MidadSvgExporter {
 
         sb.append("</svg>\n")
         return sb.toString()
+    }
+
+    /** Export a framed calligraphic Ayah citation card SVG for social/study sharing. */
+    fun exportQuoteCardSvg(
+        scene: MidadLayoutEngine.RenderScene,
+        primaryGlyphs: MidadGlyphTable,
+        surahName: String,
+        ayahRangeLabel: String,
+        ornaments: MidadGlyphTable? = null,
+        chromePack: MidadChromePack? = null,
+    ): String {
+        val footerH = 44f
+        val pad = 16f
+        val innerSvg = exportSvg(scene, primaryGlyphs, ornaments, chromePack)
+            .substringAfter('\n')
+            .substringBeforeLast("</svg>")
+        val cardW = fmt(scene.width + pad * 2f)
+        val cardH = fmt(scene.height + pad * 2f + footerH)
+        val bg = normalizeColorHex(scene.backgroundHex).first
+        val ink = normalizeColorHex(scene.inkHex).first
+        return buildString(innerSvg.length + 1024) {
+            append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $cardW $cardH\" width=\"$cardW\" height=\"$cardH\">\n")
+            append("  <rect width=\"$cardW\" height=\"$cardH\" rx=\"16\" fill=\"$bg\"/>\n")
+            append("  <rect x=\"8\" y=\"8\" width=\"${fmt(scene.width + pad * 2f - 16f)}\" height=\"${fmt(scene.height + pad * 2f + footerH - 16f)}\" rx=\"12\" fill=\"none\" stroke=\"$ink\" stroke-opacity=\"0.22\" stroke-width=\"1.2\"/>\n")
+            append("  <g transform=\"translate(${fmt(pad)},${fmt(pad)})\">\n")
+            append(innerSvg)
+            append("  </g>\n")
+            append("  <text x=\"${fmt((scene.width + pad * 2f) * 0.5f)}\" y=\"${fmt(scene.height + pad + footerH * 0.65f)}\" text-anchor=\"middle\" font-family=\"Georgia, serif\" font-size=\"14\" fill=\"$ink\" fill-opacity=\"0.78\">$surahName • $ayahRangeLabel</text>\n")
+            append("</svg>\n")
+        }
     }
 
     /** Converts `#AARRGGBB` or `#RRGGBB` into (`#RRGGBB`, alpha 0..1). */

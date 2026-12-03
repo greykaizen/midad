@@ -36,6 +36,9 @@ kotlin {
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
         }
+        jvmMain.dependencies {
+            implementation("com.github.luben:zstd-jni:1.5.6-6")
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
         }

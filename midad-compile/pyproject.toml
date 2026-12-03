@@ -4,12 +4,14 @@ version = "0.1.0"
 description = "Build-time Quran font shaper, outline compiler, and G1-G8 gate runner for MIDAD"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "brotli>=1.2.1",
     "fonttools>=4.55.0",
     "freetype-py>=2.5.1",
     "httpx>=0.28.0",
     "numpy>=2.1.0",
     "pillow>=11.0.0",
     "uharfbuzz>=0.43.0",
+    "zstandard>=0.25.0",
 ]
 
 [dependency-groups]

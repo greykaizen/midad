@@ -25,9 +25,10 @@
   - Layout modes: `Printed`, `Fitted`, `Adaptive` (word-boundary Mushaf line wrap), `Reading` (Ayah flow).
   - Style layers: `Theme` (`Light` / `Paper` / `Sepia` / `Dark` / `AMOLED`), `Tajweed`, `RecitationFocus`, `HifzMask` (`Words` / `Ayahs` / `FirstLetter`), `Mutashabihat`.
   - Gap-aware word/letter/mark hit-tester + lossless SVG crop exporter + JS bridge.
-- [x] **M5 · Web Visual Workbench & Gates G1–G5 Verification**
-  - Interactive browser UI comparing Uthmani, IndoPak 15/16, DigitalKhatt, KFQPC V1, Madani 1441H, and Clean/Imlaei side-by-side.
-  - Gates G1–G5 passing (`4×` FreeType core pixel diff `<= 0.05%`, zero `.notdef` / non-control empty glyphs, Tajweed bounds verified, 16 Chromium captures with 0 errors).
+- [x] **M5 · MIDAD v2 Pipeline, WebGL2 Slug, QUL/Riwayah Corpus & Verification**
+  - Implemented `MAG2`/`MAR2`/`MAP2`/`MST1`/`QVO2`/`MRM1`/`MAT1`/`SLG1` + `Zstd-19` across `midad-compile`, `midad-core` KMP (`jvm` + `js`), and `midad-workbench`.
+  - Compiled full corpus (`24` Ayah packs / `23.50 MB`, `15` Mushaf editions / `192.57 MB` including full 604p `madani_1441`, `kfqpc_v1`, `kfqpc_v4`, 847p `indopak_13_dk`, and 4 KFGQPC Riwayah Mushafs, plus `chrome.qvo2` 114 Surah calligraphy banners & `study.mrm1` + `12` reciters).
+  - Verified KMP `jvmTest` + `jsProductionLibraryCompileSync`, WebGL2 Slug + `30` Chromium visual checks (`0` browser errors), and `G1`–`G9` quality gates (`<= 0.35 UPM` Hausdorff & Euler/dot topological parity).
 - [ ] **M6 · Family Integration (`khushu-engine` → `khushu-orchestrator` → `Khushu-new`)**
   - Import `midad-core` JVM artifact into `khushu-engine`.
   - Add MIDAD pack plans & endpoints in `khushu-orchestrator` + `QuranSettingsDto` updates in `khushu-engine:store`.

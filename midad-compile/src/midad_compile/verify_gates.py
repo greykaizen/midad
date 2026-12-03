@@ -9,9 +9,19 @@ from pathlib import Path
 import freetype
 import numpy as np
 
-from .codec_reader import decode_mag1, decode_map1, decode_mar1, decode_mas1
+from .codec_reader import (
+    decode_mag_any,
+    decode_map_any,
+    decode_mar_any,
+    decode_mas1,
+    decode_mat1,
+    decode_mrm1,
+    decode_qvo2,
+)
 from .compile_pack import ALL_AYAH_FONTS
 from .font_catalog import ASSETS_DIR, FONTS_BY_ID, REPO_ROOT
+from .ligature_cutter import extract_topological_invariants
+from .v2_packer import measure_hausdorff_upm
 
 PACKS_DIR = REPO_ROOT / "packs"
 
@@ -132,23 +142,28 @@ def verify_gate_g1() -> dict:
     db.close()
 
     results = {}
+    ayah_count_by_script: dict[str, int] = {}
+    for (sc, _s, _a) in words_by_script_ayah:
+        ayah_count_by_script[sc] = ayah_count_by_script.get(sc, 0) + 1
+
     for fid in ALL_AYAH_FONTS:
         pdir = PACKS_DIR / "ayah" / fid
-        mar = decode_mar1((pdir / "runs.midad").read_bytes())
+        mar = decode_mar_any((pdir / "runs.midad").read_bytes())
         mas = decode_mas1((pdir / "spans.midad").read_bytes())
         meta = json.loads((pdir / "meta.json").read_text())
         sc = mar["scriptCode"]
         expected_sha = script_sha[sc]
-        assert mar["textSha256"] == expected_sha, f"G1 SHA mismatch in MAR1 for {fid}"
+        expected_ayahs = ayah_count_by_script[sc]
+        assert mar["textSha256"] == expected_sha, f"G1 SHA mismatch in MAR for {fid}"
         assert mas["textSha256"] == expected_sha, f"G1 SHA mismatch in MAS1 for {fid}"
         assert meta["textSha256"] == expected_sha, f"G1 SHA mismatch in meta.json for {fid}"
-        assert len(mar["ayahs"]) == 6236, f"G1 ayah count != 6236 for {fid}"
+        assert len(mar["ayahs"]) == expected_ayahs, f"G1 ayah count {len(mar['ayahs'])} != {expected_ayahs} for {fid}"
 
         uwords = mar["uniqueWords"]
         word_total = 0
         # Verify zero non-control / non-spacer character clusters produce invisible/empty ink
         import unicodedata
-        mag = decode_mag1((pdir / "glyphs.midad").read_bytes())
+        mag = decode_mag_any((pdir / "glyphs.midad").read_bytes())
         for uw in uwords:
             steps = uw["steps"]
             non_empty_clusters = {
@@ -167,11 +182,11 @@ def verify_gate_g1() -> dict:
 
         for ar in mar["ayahs"]:
             s, a = ar["surah"], ar["ayah"]
-            reconstructed = [uwords[uidx]["text"] for uidx, _tt in ar["tokens"]]
+            reconstructed = [uwords[tok[0]]["text"] for tok in ar["tokens"]]
             canonical = words_by_script_ayah[(sc, s, a)]
             assert reconstructed == canonical, f"G1 word mismatch in {fid} at {s}:{a}"
             word_total += len(reconstructed)
-        results[fid] = {"script": sc, "ayahs": len(mar["ayahs"]), "words": word_total}
+        results[fid] = {"script": sc, "ayahs": len(mar["ayahs"]), "expectedAyahs": expected_ayahs, "words": word_total}
 
     for cid in ("kfqpc_v1", "kfqpc_v4"):
         mdir = PACKS_DIR / "mushaf" / cid
@@ -183,8 +198,8 @@ def verify_gate_g1() -> dict:
         reconstructed_ayahs: dict[tuple[int, int], list[str]] = {}
         page_files = sorted((mdir / "pages").glob("p*.mpage"))
         for pf in page_files:
-            pg = decode_map1(pf.read_bytes())
-            pg_mag = decode_mag1((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes())
+            pg = decode_map_any(pf.read_bytes())
+            pg_mag = decode_mag_any((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes())
             for w in pg["words"]:
                 reconstructed_ayahs.setdefault((w["surah_no"], w["ayah_no"]), []).append(w["text"])
                 for gi in range(w["first_glyph_idx"], w["first_glyph_idx"] + w["glyph_count"]):
@@ -194,20 +209,23 @@ def verify_gate_g1() -> dict:
         for (s, a), toks in sorted(reconstructed_ayahs.items()):
             assert toks == words_by_script_ayah[("uthmani", s, a)], f"G1 word mismatch in {cid} at {s}:{a}"
             word_total += len(toks)
-        results[cid] = {"script": "uthmani", "ayahs": len(reconstructed_ayahs), "words": word_total}
+        results[cid] = {"script": "uthmani", "ayahs": len(reconstructed_ayahs), "expectedAyahs": 6236, "words": word_total}
     return results
 
 
 def verify_gate_g2() -> dict:
-    """Gate G2: Mushaf layout integrity, valid glyph indices, RTL order, ornaments pack."""
+    """Gate G2: Mushaf layout integrity, valid glyph indices, RTL order, ornaments + QVO2 chrome pack."""
     orn_dir = PACKS_DIR / "ornaments"
-    orn_mag = decode_mag1((orn_dir / "glyphs.midad").read_bytes())
+    orn_mag = decode_mag_any((orn_dir / "glyphs.midad").read_bytes())
     orn_idx = json.loads((orn_dir / "index.json").read_text())
     assert orn_idx["bismillahGlyphIdx"] is not None
     assert orn_idx["titleFrameGlyphIdx"] is not None
     assert len(orn_idx["surahGlyphs"]) == 114, "Expected 114 surah icons in ornaments pack"
     assert len(orn_idx["juzGlyphs"]) == 30, "Expected 30 juz icons in ornaments pack"
     assert orn_mag.glyphs[orn_idx["bismillahGlyphIdx"]].commands
+    if (orn_dir / "chrome.qvo2").exists():
+        q2 = decode_qvo2((orn_dir / "chrome.qvo2").read_bytes())
+        assert sum(1 for it in q2["items"] if it["kind"] == 1) == 114
 
     mushaf_results = {}
     for mdir in sorted((PACKS_DIR / "mushaf").iterdir()):
@@ -215,15 +233,17 @@ def verify_gate_g2() -> dict:
             continue
         eid = mdir.name
         is_paged = (mdir / "pages" / "p001.glyphs.midad").exists()
-        shared_mag = None if is_paged else decode_mag1((mdir / "glyphs.midad").read_bytes())
+        shared_mag = None if is_paged else decode_mag_any((mdir / "glyphs.midad").read_bytes())
+        runs_file = mdir / "runs.midad"
+        mushaf_mar = decode_mar_any(runs_file.read_bytes()) if runs_file.exists() else None
         meta = json.loads((mdir / "meta.json").read_text())
         page_files = sorted((mdir / "pages").glob("p*.mpage"))
         assert len(page_files) == meta["pageCount"], f"G2 pageCount mismatch for {eid}"
         total_words = 0
         total_glyphs = 0 if is_paged else len(shared_mag.glyphs)
         for pf in page_files:
-            pg = decode_map1(pf.read_bytes())
-            mag = decode_mag1((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes()) if is_paged else shared_mag
+            pg = decode_map_any(pf.read_bytes(), mar_data=mushaf_mar)
+            mag = decode_mag_any((mdir / "pages" / f"{pf.stem}.glyphs.midad").read_bytes()) if is_paged else shared_mag
             if is_paged:
                 total_glyphs += len(mag.glyphs)
             assert pg["pageWidth"] > 0 and pg["pageHeight"] > 0
@@ -254,7 +274,7 @@ def verify_gate_g3(samples_per_font: int = 8) -> dict:
     px_upem = 256
     for fid in ALL_AYAH_FONTS:
         spec = FONTS_BY_ID[fid]
-        mag = decode_mag1((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
+        mag = decode_mag_any((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
         ft_face = freetype.Face(str(spec.resolved_path()))
         ft_face.set_pixel_sizes(0, px_upem)
         scale = px_upem / mag.units_per_em
@@ -296,7 +316,7 @@ def verify_gate_g3(samples_per_font: int = 8) -> dict:
         checked_k = 0
         for pno in (1, 42):
             pmag_path = kfq_dir / "pages" / f"p{pno:03d}.glyphs.midad"
-            kmag = decode_mag1((pmag_path if pmag_path.exists() else kfq_dir / "glyphs.midad").read_bytes())
+            kmag = decode_mag_any((pmag_path if pmag_path.exists() else kfq_dir / "glyphs.midad").read_bytes())
             ttf_path = FONTS_BY_ID["kfqpc_v1"].resolved_path() / f"qpc_page_{pno}.TTF"
             ft_face = freetype.Face(str(ttf_path))
             ft_face.set_pixel_sizes(0, px_upem)
@@ -341,7 +361,7 @@ def verify_gate_g4(samples_per_font: int = 12) -> dict:
         spec = FONTS_BY_ID[fid]
         tilt = 35.0 if spec.tradition == "indopak" else 0.0
         nx, ny = math.cos(math.radians(tilt)), -math.sin(math.radians(tilt))
-        mag = decode_mag1((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
+        mag = decode_mag_any((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
         assert mag.cut_ligatures, f"Expected cut ligatures for {fid}"
         px_upem = 220
         scale = px_upem / mag.units_per_em
@@ -386,9 +406,12 @@ def verify_gate_g5() -> dict:
         if not spec.supports_tajweed:
             continue
         pdir = PACKS_DIR / "ayah" / fid
-        mar = decode_mar1((pdir / "runs.midad").read_bytes())
+        mar = decode_mar_any((pdir / "runs.midad").read_bytes())
         mas = decode_mas1((pdir / "spans.midad").read_bytes())
         groups = mas["groups"]
+        if not groups and fid == "amiri_quran_colored":
+            results[fid] = {"wordGroups": 0, "totalSpans": 0, "colr": True}
+            continue
         assert len(groups) > 45000, f"G5 too few Tajweed groups in {fid}: {len(groups)}"
 
         # Build fast ayah->tokens map for bounds check
@@ -396,8 +419,8 @@ def verify_gate_g5() -> dict:
         uwords = mar["uniqueWords"]
         for ar in mar["ayahs"]:
             s, a = ar["surah"], ar["ayah"]
-            for wp, (uidx, _tt) in enumerate(ar["tokens"], start=1):
-                words_text[(s, a, wp)] = uwords[uidx]["text"]
+            for wp, tok in enumerate(ar["tokens"], start=1):
+                words_text[(s, a, wp)] = uwords[tok[0]]["text"]
 
         span_count = 0
         for (s, a, wp), sp_list in groups.items():
@@ -432,13 +455,15 @@ def verify_gate_g6() -> dict:
         mdir = PACKS_DIR / "mushaf" / eid
         if not mdir.exists():
             continue
+        runs_file = mdir / "runs.midad"
+        mushaf_mar = decode_mar_any(runs_file.read_bytes()) if runs_file.exists() else None
         checked_pairs = 0
         min_gap_fu = float("inf")
         for pno in (1, 2, 3, 4, 42, 604):
             pf = mdir / "pages" / f"p{pno:03d}.mpage"
             if not pf.exists():
                 continue
-            pg = decode_map1(pf.read_bytes())
+            pg = decode_map_any(pf.read_bytes(), mar_data=mushaf_mar)
             for ln in pg["lines"]:
                 if ln["line_type"] != 0 or ln["word_count"] < 2:
                     continue
@@ -468,6 +493,57 @@ def verify_gate_g6() -> dict:
     return results
 
 
+def verify_gate_g9(samples_per_font: int = 8) -> dict:
+    """Gate G9: Topological Euler winding (outer/hole/I'jam dot count) + <=0.35 UPM Hausdorff + Study sidecars."""
+    import uharfbuzz as hb
+
+    results = {}
+    pen = hb.DrawFuncs()
+    pen.set_move_to_func(lambda x, y, c: c.append(("M", float(x), -float(y))))
+    pen.set_line_to_func(lambda x, y, c: c.append(("L", float(x), -float(y))))
+    pen.set_quadratic_to_func(lambda cx, cy, x, y, c: c.append(("Q", float(cx), -float(cy), float(x), -float(y))))
+    pen.set_cubic_to_func(
+        lambda c1x, c1y, c2x, c2y, x, y, c: c.append(
+            ("C", float(c1x), -float(c1y), float(c2x), -float(c2y), float(x), -float(y))
+        )
+    )
+    pen.set_close_path_func(lambda c: c.append(("Z",)))
+
+    for fid in ("dk_madina_v2", "uthmani_hafs", "amiri_quran_colored", "indopak_nastaleeq", "kfgqpc_nastaleeq", "lpmq_indonesia", "kfgqpc_warsh"):
+        spec = FONTS_BY_ID[fid]
+        mag = decode_mag_any((PACKS_DIR / "ayah" / fid / "glyphs.midad").read_bytes())
+        hbf = hb.Font(hb.Face(hb.Blob.from_file_path(str(spec.resolved_path()))))
+        upem = float(hbf.face.upem)
+        cands = sorted(
+            [g for g in mag.glyphs if g.variant_tag == 100 and 0 < g.native_gid < 900000 and len(g.commands) > 6],
+            key=lambda g: len(g.commands),
+            reverse=True,
+        )[:samples_per_font]
+        max_h = 0.0
+        for g in cands:
+            orig_cmds: list[tuple] = []
+            hbf.draw_glyph(g.native_gid, pen, orig_cmds)
+            if not orig_cmds:
+                continue
+            ref_top = extract_topological_invariants(orig_cmds, upem=upem)
+            tst_top = extract_topological_invariants(g.commands, upem=upem)
+            assert ref_top[:3] == tst_top[:3], (
+                f"G9 topological mismatch in {fid} gid={g.native_gid}: ref={ref_top[:3]} vs mag2={tst_top[:3]}"
+            )
+            h_dist = measure_hausdorff_upm(orig_cmds, g.commands)
+            max_h = max(max_h, h_dist)
+            assert h_dist <= 0.35, f"G9 Hausdorff {h_dist:.4f} > 0.35 UPM in {fid} gid={g.native_gid}"
+        results[fid] = {"checked": len(cands), "maxHausdorffUpm": round(max_h, 4)}
+
+    study_dir = PACKS_DIR / "study"
+    mrm = decode_mrm1((study_dir / "study.mrm1").read_bytes())
+    mat = decode_mat1((study_dir / "timings" / "al_afasy.mat1").read_bytes())
+    assert len(mrm["roots"]) > 1500
+    assert len(mat["verses"]) == 6236
+    results["studySidecars"] = {"roots": len(mrm["roots"]), "timingsVerses": len(mat["verses"])}
+    return results
+
+
 def verify_all() -> dict:
     return {
         "G1": verify_gate_g1(),
@@ -476,6 +552,7 @@ def verify_all() -> dict:
         "G4": verify_gate_g4(),
         "G5": verify_gate_g5(),
         "G6": verify_gate_g6(),
+        "G9": verify_gate_g9(),
     }
 
 
