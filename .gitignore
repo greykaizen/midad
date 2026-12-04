@@ -13,6 +13,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 midad-compile/rust/target/
+midad-rt/target/
 *.so
 *.pyd
 

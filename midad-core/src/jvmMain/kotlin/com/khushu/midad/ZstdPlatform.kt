@@ -2,6 +2,7 @@ package com.khushu.midad
 
 import com.github.luben.zstd.Zstd
 import com.github.luben.zstd.ZstdInputStream
+import org.brotli.dec.BrotliInputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 
@@ -22,6 +23,10 @@ actual fun zstdDecompressWithDictPlatform(bytes: ByteArray, dictBytes: ByteArray
         return if (n == dst.size.toLong()) dst else dst.copyOf(n.toInt())
     }
     return ZstdInputStream(ByteArrayInputStream(bytes)).apply { setDict(dictBytes) }.use { it.readBytes() }
+}
+
+actual fun brotliDecompressPlatform(bytes: ByteArray): ByteArray {
+    return BrotliInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
 }
 
 actual fun loadBundledMst2Platform(scriptCode: String): ByteArray? {

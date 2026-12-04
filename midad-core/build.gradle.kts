@@ -38,6 +38,7 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation("com.github.luben:zstd-jni:1.5.6-6")
+            implementation("org.brotli:dec:0.1.2")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

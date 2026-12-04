@@ -52,6 +52,16 @@ object MidadPackCodec {
             return (v ushr 1) xor -(v and 1)
         }
 
+        fun u255(): Int {
+            val b0 = u8()
+            return when {
+                b0 < 253 -> b0
+                b0 == 253 -> 253 + u8()
+                b0 == 254 -> 509 + u8()
+                else -> varint()
+            }
+        }
+
         fun str(): String {
             val len = varint()
             val s = data.decodeToString(pos, pos + len)
@@ -508,7 +518,212 @@ object MidadPackCodec {
             )
         }
 
+        fun slice(len: Int): ByteArray {
+            if (len <= 0) return ByteArray(0)
+            val s = data.copyOfRange(pos, pos + len)
+            pos += len
+            return s
+        }
+
         fun rest(): ByteArray = data.copyOfRange(pos, data.size)
+
+        fun readMtx5AtomBank(
+            count: Int,
+            quant: Int,
+            kinds: ByteArray,
+            winds: ByteArray,
+            minX: FloatArray,
+            minY: FloatArray,
+            maxX: FloatArray,
+            maxY: FloatArray,
+        ): MidadAtomBank {
+            if (count == 0) return MidadAtomBank.EMPTY
+            val invQ = 1f / quant
+            val secondOrder = (u8() and 1) != 0
+            val contourCounts = IntArray(count) { varint() }
+            var totContours = 0
+            for (cc in contourCounts) totContours += cc
+            val opCounts = IntArray(totContours) { varint() }
+            val nOps = varint()
+            val opBase = pos
+            pos += (nOps + 3) / 4
+            val nPts = varint()
+            val signBase = pos
+            pos += (nPts + 3) / 4
+            val dxLen = varint()
+            val dxStart = pos
+            pos += dxLen
+            val dyLen = varint()
+            val dyStart = pos
+            pos += dyLen
+
+            val dxVals = IntArray(nPts)
+            val dyVals = IntArray(nPts)
+            val savedPos = pos
+            pos = dxStart
+            for (i in 0 until nPts) {
+                val mag = u255()
+                val sv = ((data[signBase + (i ushr 2)].toInt() and 0xFF) ushr ((i and 3) * 2)) and 3
+                dxVals[i] = if ((sv and 1) != 0) -mag else mag
+            }
+            pos = dyStart
+            for (i in 0 until nPts) {
+                val mag = u255()
+                val sv = ((data[signBase + (i ushr 2)].toInt() and 0xFF) ushr ((i and 3) * 2)) and 3
+                dyVals[i] = if ((sv and 2) != 0) -mag else mag
+            }
+            pos = savedPos
+
+            var opsOut = ByteArray(max(64, nOps + totContours))
+            var coordsOut = FloatArray(max(128, (totContours + nPts * 2) * 2))
+            val opStarts = IntArray(count)
+            val opCntOut = IntArray(count)
+            val coordStarts = IntArray(count)
+            val coordCntOut = IntArray(count)
+            var opOutPos = 0
+            var cOutPos = 0
+            var cIdx = 0
+            var opCursor = 0
+            var ptCursor = 0
+            var segOps = IntArray(64)
+            var segCtrlX = IntArray(64)
+            var segCtrlY = IntArray(64)
+            var segEndX = IntArray(64)
+            var segEndY = IntArray(64)
+
+            for (itemIdx in 0 until count) {
+                opStarts[itemIdx] = opOutPos
+                coordStarts[itemIdx] = cOutPos
+                val cc = contourCounts[itemIdx]
+                var pxPrev = 0
+                var pyPrev = 0
+                for (lc in 0 until cc) {
+                    val oc = opCounts[cIdx++]
+                    if (oc > segOps.size) {
+                        val next = max(segOps.size * 2, oc + 8)
+                        segOps = IntArray(next)
+                        segCtrlX = IntArray(next)
+                        segCtrlY = IntArray(next)
+                        segEndX = IntArray(next)
+                        segEndY = IntArray(next)
+                    }
+                    val sx = pxPrev + dxVals[ptCursor]
+                    val sy = pyPrev + dyVals[ptCursor]
+                    ptCursor++
+                    var px = sx
+                    var py = sy
+                    var vx = 0
+                    var vy = 0
+                    for (k in 0 until oc) {
+                        val ov = ((data[opBase + (opCursor ushr 2)].toInt() and 0xFF) ushr ((opCursor and 3) * 2)) and 3
+                        opCursor++
+                        segOps[k] = ov
+                        when (ov) {
+                            0, 2 -> {
+                                val nx = (if (secondOrder) px + vx else px) + dxVals[ptCursor]
+                                val ny = (if (secondOrder) py + vy else py) + dyVals[ptCursor]
+                                ptCursor++
+                                vx = nx - px
+                                vy = ny - py
+                                px = nx
+                                py = ny
+                                segCtrlX[k] = px
+                                segCtrlY[k] = py
+                            }
+                            1 -> {
+                                val cx = (if (secondOrder) px + vx else px) + dxVals[ptCursor]
+                                val cy = (if (secondOrder) py + vy else py) + dyVals[ptCursor]
+                                ptCursor++
+                                vx = cx - px
+                                vy = cy - py
+                                px = cx
+                                py = cy
+                                val ex = (if (secondOrder) px + vx else px) + dxVals[ptCursor]
+                                val ey = (if (secondOrder) py + vy else py) + dyVals[ptCursor]
+                                ptCursor++
+                                vx = ex - px
+                                vy = ey - py
+                                px = ex
+                                py = ey
+                                segCtrlX[k] = cx
+                                segCtrlY[k] = cy
+                                segEndX[k] = ex
+                                segEndY[k] = ey
+                            }
+                        }
+                    }
+
+                    val needOps = oc + 1
+                    if (opOutPos + needOps > opsOut.size) opsOut = opsOut.copyOf(max(opsOut.size * 2, opOutPos + needOps))
+                    val needCoords = 2 + oc * 4
+                    if (cOutPos + needCoords > coordsOut.size) coordsOut = coordsOut.copyOf(max(coordsOut.size * 2, cOutPos + needCoords))
+
+                    opsOut[opOutPos++] = 0
+                    coordsOut[cOutPos++] = sx * invQ
+                    coordsOut[cOutPos++] = sy * invQ
+                    for (k in 0 until oc) {
+                        when (segOps[k]) {
+                            0 -> {
+                                opsOut[opOutPos++] = 1
+                                coordsOut[cOutPos++] = segCtrlX[k] * invQ
+                                coordsOut[cOutPos++] = segCtrlY[k] * invQ
+                            }
+                            1 -> {
+                                opsOut[opOutPos++] = 2
+                                coordsOut[cOutPos++] = segCtrlX[k] * invQ
+                                coordsOut[cOutPos++] = segCtrlY[k] * invQ
+                                coordsOut[cOutPos++] = segEndX[k] * invQ
+                                coordsOut[cOutPos++] = segEndY[k] * invQ
+                            }
+                            2 -> {
+                                opsOut[opOutPos++] = 2
+                                val cxQ = segCtrlX[k]
+                                val cyQ = segCtrlY[k]
+                                val ncx = segCtrlX[k + 1]
+                                val ncy = segCtrlY[k + 1]
+                                coordsOut[cOutPos++] = cxQ * invQ
+                                coordsOut[cOutPos++] = cyQ * invQ
+                                coordsOut[cOutPos++] = 0.5f * (cxQ + ncx) * invQ
+                                coordsOut[cOutPos++] = 0.5f * (cyQ + ncy) * invQ
+                            }
+                            else -> opsOut[opOutPos++] = 4
+                        }
+                    }
+                    pxPrev = px
+                    pyPrev = py
+                }
+                opCntOut[itemIdx] = opOutPos - opStarts[itemIdx]
+                coordCntOut[itemIdx] = cOutPos - coordStarts[itemIdx]
+            }
+
+            return MidadAtomBank(
+                count = count,
+                kinds = kinds,
+                windingMetas = winds,
+                minX = minX,
+                minY = minY,
+                maxX = maxX,
+                maxY = maxY,
+                opStarts = opStarts,
+                opCounts = opCntOut,
+                ops = opsOut.copyOf(opOutPos),
+                coordStarts = coordStarts,
+                coordCounts = coordCntOut,
+                coords = coordsOut.copyOf(cOutPos),
+            )
+        }
+
+        fun readMtx5Plane(count: Int, quant: Int, bbs: Array<FloatArray>): Array<MidadPathData> {
+            if (count == 0) return emptyArray()
+            val zeros = ByteArray(count)
+            val emptyF = FloatArray(count)
+            val bank = readMtx5AtomBank(count, quant, zeros, zeros, emptyF, emptyF, emptyF, emptyF)
+            return Array(count) { i ->
+                val p = bank.pathFor(i)
+                val bb = bbs[i]
+                MidadPathData(p.ops, p.coords, bb[0], bb[1], bb[2], bb[3])
+            }
+        }
     }
 
     private fun shiftAndScalePath(src: MidadPathData, dx: Float, dy: Float, sx: Float = 1f, sy: Float = 1f): MidadPathData {
@@ -677,6 +892,7 @@ object MidadPackCodec {
     fun decodeMag1(bytes: ByteArray): MidadGlyphTable {
         if (bytes.size >= 4 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'A'.code.toByte() && bytes[2] == 'G'.code.toByte()) {
             when (bytes[3].toInt().toChar()) {
+                '5' -> return decodeMag5(bytes)
                 '4' -> return decodeMag4(bytes)
                 '3' -> return decodeMag3(bytes)
                 '2' -> return decodeMag2(bytes)
@@ -728,6 +944,7 @@ object MidadPackCodec {
     fun decodeMag2(bytes: ByteArray, sharedAtoms: List<MidadAtom>? = null): MidadGlyphTable {
         if (bytes.size >= 4 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'A'.code.toByte() && bytes[2] == 'G'.code.toByte()) {
             when (bytes[3].toInt().toChar()) {
+                '5' -> return decodeMag5(bytes, sharedAtoms = sharedAtoms)
                 '4' -> return decodeMag4(bytes, sharedAtoms = sharedAtoms)
                 '3' -> return decodeMag3(bytes, sharedAtoms)
             }
@@ -2156,5 +2373,369 @@ object MidadPackCodec {
             wT[k] = c.varint()
         }
         return MidadWordByWordPack(lang, glosses, translits, aids, starts, counts, wG, wT)
+    }
+
+    fun decodeMag5(
+        bytes: ByteArray,
+        sharedAtoms: List<MidadAtom>? = null,
+        sharedBank: MidadAtomBank? = null,
+        localBank: MidadAtomBank? = null,
+        eagerReconstruct: Boolean = false,
+    ): MidadGlyphTable {
+        val hdr = Cursor(bytes)
+        val magic = hdr.magic()
+        require(magic == "MAG5") { "Expected MAG5, got $magic" }
+        val version = hdr.u16()
+        require(version == 5) { "Unsupported MAG5 version $version" }
+        val flags = hdr.u16()
+        val quant = hdr.u16()
+        val invQ = 1f / quant
+        val hasSclx = (flags and 1) != 0
+        val isComp = (flags and 2) != 0
+        val hasAffine = (flags and 8) != 0
+        val c = if (isComp) {
+            hdr.u32()
+            Cursor(brotliDecompressPlatform(hdr.rest()))
+        } else {
+            hdr
+        }
+
+        val upem = c.f32()
+        val ascender = c.f32()
+        val descender = c.f32()
+        val atomCnt = c.u32()
+        val glyphCnt = c.u32()
+        val cutCnt = c.u32()
+
+        val activeLocalBank: MidadAtomBank? = if (atomCnt > 0) {
+            val aKinds = ByteArray(atomCnt) { c.u8().toByte() }
+            val aWinds = ByteArray(atomCnt) { c.u8().toByte() }
+            val minX = FloatArray(atomCnt)
+            val minY = FloatArray(atomCnt)
+            val maxX = FloatArray(atomCnt)
+            val maxY = FloatArray(atomCnt)
+            for (i in 0 until atomCnt) minX[i] = c.zigzag() * invQ
+            for (i in 0 until atomCnt) minY[i] = c.zigzag() * invQ
+            for (i in 0 until atomCnt) maxX[i] = c.zigzag() * invQ
+            for (i in 0 until atomCnt) maxY[i] = c.zigzag() * invQ
+            c.readMtx5AtomBank(atomCnt, quant, aKinds, aWinds, minX, minY, maxX, maxY)
+        } else {
+            localBank
+        }
+
+        val glyphs = ArrayList<MidadGlyph>(glyphCnt)
+        if (glyphCnt > 0) {
+            val gids = IntArray(glyphCnt)
+            var curGid = 0
+            for (i in 0 until glyphCnt) {
+                curGid += c.zigzag()
+                gids[i] = curGid
+            }
+            val vtags = IntArray(glyphCnt) { c.u16() }
+            val gBbs = Array(glyphCnt) { FloatArray(4) }
+            for (bi in 0 until 4) {
+                for (i in 0 until glyphCnt) gBbs[i][bi] = c.zigzag() * invQ
+            }
+
+            val refCounts = IntArray(glyphCnt) { c.varint() }
+            var totRefs = 0
+            for (rc in refCounts) totRefs += rc
+            val rawIds = IntArray(totRefs) { c.varint() }
+            val rawOx = FloatArray(totRefs) { c.zigzag() * invQ }
+            val rawOy = FloatArray(totRefs) { c.zigzag() * invQ }
+            val rawSx = if (hasAffine) FloatArray(totRefs) { (1000 + c.zigzag()) / 1000f } else FloatArray(totRefs) { 1f }
+            val rawSy = if (hasAffine) FloatArray(totRefs) { (1000 + c.zigzag()) / 1000f } else FloatArray(totRefs) { 1f }
+
+            val sclxDeltas = arrayOfNulls<MidadSclxDeltas>(glyphCnt)
+            if (hasSclx) {
+                val sflags = IntArray(glyphCnt) { c.u8() }
+                for (i in 0 until glyphCnt) {
+                    if (sflags[i] != 0) {
+                        val a50 = c.zigzag() * invQ
+                        val a100 = c.zigzag() * invQ
+                        val a200 = c.zigzag() * invQ
+                        val nPts = c.varint()
+                        val d50 = FloatArray(nPts * 2) { c.zigzag() * invQ }
+                        val d200 = FloatArray(nPts * 2) { c.zigzag() * invQ }
+                        sclxDeltas[i] = MidadSclxDeltas(a50, a100, a200, d50, d200)
+                    }
+                }
+            }
+
+            var refCur = 0
+            for (i in 0 until glyphCnt) {
+                val rc = refCounts[i]
+                val refs = ArrayList<MidadAtomRef>(rc)
+                for (r in 0 until rc) {
+                    val rv = rawIds[refCur]
+                    refs.add(MidadAtomRef(rv ushr 1, rawOx[refCur], rawOy[refCur], (rv and 1) != 0, rawSx[refCur], rawSy[refCur]))
+                    refCur++
+                }
+                val bb = gBbs[i]
+                val sd = sclxDeltas[i]
+                if (eagerReconstruct || sd != null) {
+                    val combined = combineAtomPathsFromBanks(refs, activeLocalBank, sharedBank, null, sharedAtoms, bb[0], bb[1], bb[2], bb[3])
+                    glyphs.add(MidadGlyph(gids[i], vtags[i], combined, refs, sd, bb[0], bb[1], bb[2], bb[3]))
+                } else {
+                    glyphs.add(
+                        MidadGlyph(
+                            nativeGid = gids[i],
+                            variantTag = vtags[i],
+                            initialPath = null,
+                            atomRefs = refs,
+                            sclxDeltas = null,
+                            minX = bb[0],
+                            minY = bb[1],
+                            maxX = bb[2],
+                            maxY = bb[3],
+                            lazyPathBuilder = {
+                                combineAtomPathsFromBanks(refs, activeLocalBank, sharedBank, null, sharedAtoms, bb[0], bb[1], bb[2], bb[3])
+                            },
+                        )
+                    )
+                }
+            }
+        }
+
+        val cutLigatures = HashMap<Long, List<MidadPathData>>(cutCnt)
+        if (cutCnt > 0) {
+            val cgIdxs = IntArray(cutCnt) { c.varint() }
+            val pCnts = IntArray(cutCnt) { c.u8() }
+            var totP = 0
+            for (pc in pCnts) totP += pc
+            val pBbs = Array(totP) { FloatArray(4) }
+            for (bi in 0 until 4) {
+                for (i in 0 until totP) pBbs[i][bi] = c.zigzag() * invQ
+            }
+            val pPaths = c.readMtx5Plane(totP, quant, pBbs)
+            var pCur = 0
+            for (ci in 0 until cutCnt) {
+                val pc = pCnts[ci]
+                val list = ArrayList<MidadPathData>(pc)
+                for (k in 0 until pc) list.add(pPaths[pCur++])
+                cutLigatures[MidadGlyphTable.cutKey(cgIdxs[ci], pc)] = list
+            }
+        }
+
+        return MidadGlyphTable(
+            quant = quant,
+            unitsPerEm = upem,
+            ascender = ascender,
+            descender = descender,
+            glyphs = glyphs,
+            cutLigatures = cutLigatures,
+            atoms = emptyList(),
+            sharedAtoms = sharedAtoms.orEmpty(),
+            atomBank = activeLocalBank,
+            sharedAtomBank = sharedBank,
+        )
+    }
+
+    private fun decodeMarSliceUncompressed(bytes: ByteArray): MidadWordRunPack {
+        val c = Cursor(bytes)
+        val quant = c.u16()
+        val invQ = 1f / quant
+        val uniqCnt = c.u32()
+        val texts = Array(uniqCnt) { c.str() }
+        val uMinX = FloatArray(uniqCnt) { c.zigzag() * invQ }
+        val uMinY = FloatArray(uniqCnt) { c.zigzag() * invQ }
+        val uMaxX = FloatArray(uniqCnt) { c.zigzag() * invQ }
+        val uMaxY = FloatArray(uniqCnt) { c.zigzag() * invQ }
+        val advs = FloatArray(uniqCnt) { c.zigzag() * invQ }
+        val elasts = IntArray(uniqCnt) { c.u8() }
+        val stepCnts = IntArray(uniqCnt) { c.varint() }
+        var totSteps = 0
+        for (sc in stepCnts) totSteps += sc
+        val masks = IntArray(totSteps) { c.u8() }
+        val gids = IntArray(totSteps)
+        var pgid = 0
+        for (k in 0 until totSteps) {
+            pgid += c.zigzag()
+            gids[k] = pgid
+        }
+        val xAdvs = FloatArray(totSteps)
+        for (k in 0 until totSteps) if ((masks[k] and 1) != 0) xAdvs[k] = c.zigzag() * invQ
+        val xOffs = FloatArray(totSteps)
+        for (k in 0 until totSteps) if ((masks[k] and 2) != 0) xOffs[k] = c.zigzag() * invQ
+        val yOffs = FloatArray(totSteps)
+        for (k in 0 until totSteps) if ((masks[k] and 4) != 0) yOffs[k] = c.zigzag() * invQ
+        val cStarts = IntArray(totSteps) { c.u8() }
+        val cLens = IntArray(totSteps) { c.u8() }
+        val clCounts = IntArray(totSteps) { c.u8() }
+
+        val uwords = ArrayList<MidadUniqueWord>(uniqCnt)
+        var sCur = 0
+        for (i in 0 until uniqCnt) {
+            val sc = stepCnts[i]
+            val steps = ArrayList<MidadGlyphStep>(sc)
+            for (k in 0 until sc) {
+                val flags = (masks[sCur] ushr 3) and 0x1F
+                steps.add(
+                    MidadGlyphStep(
+                        glyphIdx = gids[sCur],
+                        xAdvance = xAdvs[sCur],
+                        xOffset = xOffs[sCur],
+                        yOffset = yOffs[sCur],
+                        charStart = cStarts[sCur],
+                        charEnd = cStarts[sCur] + cLens[sCur],
+                        flags = flags,
+                        clusterLetterCount = clCounts[sCur],
+                    )
+                )
+                sCur++
+            }
+            uwords.add(
+                MidadUniqueWord(
+                    text = texts[i],
+                    advance = advs[i],
+                    minX = uMinX[i],
+                    minY = uMinY[i],
+                    maxX = uMaxX[i],
+                    maxY = uMaxY[i],
+                    steps = steps,
+                    elasticity = elasts[i],
+                )
+            )
+        }
+        return MidadWordRunPack(quant, "", "", "", uwords, emptyList())
+    }
+
+    private fun decodeMasSliceUncompressed(bytes: ByteArray): MidadTajweedPack {
+        val c = Cursor(bytes)
+        val n = c.u32()
+        val map = HashMap<WordKeyPacked, MutableList<MidadTajweedSpan>>(max(16, n / 2))
+        for (i in 0 until n) {
+            val s = c.u16()
+            val a = c.u16()
+            val wp = c.u8()
+            val cs = c.u8()
+            val ce = c.u8()
+            val rid = c.u8()
+            val wk = WordKeyPacked.of(s, a, wp)
+            map.getOrPut(wk) { ArrayList(2) }.add(MidadTajweedSpan(cs, ce, rid))
+        }
+        return MidadTajweedPack("", "", map)
+    }
+
+    fun decodeMblk5(bytes: ByteArray): MidadBlockArchive {
+        val hdr = Cursor(bytes)
+        val magic = hdr.magic()
+        require(magic == "MBLK") { "Expected MBLK, got $magic" }
+        val ver = hdr.u16()
+        require(ver == 5) { "Unsupported MBLK version $ver" }
+        val flags = hdr.u8()
+        hdr.u32() // rawLen
+        val c = if ((flags and 1) != 0) Cursor(brotliDecompressPlatform(hdr.rest())) else hdr
+
+        val blockIdx = c.u16()
+        val editionClass = c.u8()
+        val atomQuant = c.u16()
+        val invQ = 1f / atomQuant
+        val localCnt = c.u32()
+        val localBank = if (localCnt > 0) {
+            val kinds = ByteArray(localCnt) { c.u8().toByte() }
+            val winds = ByteArray(localCnt) { c.u8().toByte() }
+            val minX = FloatArray(localCnt)
+            val minY = FloatArray(localCnt)
+            val maxX = FloatArray(localCnt)
+            val maxY = FloatArray(localCnt)
+            for (i in 0 until localCnt) minX[i] = c.zigzag() * invQ
+            for (i in 0 until localCnt) minY[i] = c.zigzag() * invQ
+            for (i in 0 until localCnt) maxX[i] = c.zigzag() * invQ
+            for (i in 0 until localCnt) maxY[i] = c.zigzag() * invQ
+            c.readMtx5AtomBank(localCnt, atomQuant, kinds, winds, minX, minY, maxX, maxY)
+        } else {
+            null
+        }
+
+        val gmLen = c.u32()
+        val gmBytes = c.slice(gmLen)
+        val marLen = c.u32()
+        val marBytes = c.slice(marLen)
+        val spLen = c.u32()
+        val spBytes = c.slice(spLen)
+
+        val localGlyphTable = if (gmBytes.isNotEmpty()) decodeMag5(gmBytes, localBank = localBank) else null
+        val localRuns = if (marBytes.isNotEmpty()) decodeMarSliceUncompressed(marBytes) else null
+        val localSpans = if (spBytes.isNotEmpty()) decodeMasSliceUncompressed(spBytes) else null
+
+        val pCnt = c.u16()
+        val pnos = IntArray(pCnt) { c.u16() }
+        val mpLens = IntArray(pCnt)
+        val mgLens = IntArray(pCnt)
+        val qvLens = IntArray(pCnt)
+        for (i in 0 until pCnt) {
+            mpLens[i] = c.u32()
+            mgLens[i] = c.u32()
+            qvLens[i] = c.u32()
+        }
+        val pages = HashMap<Int, Triple<ByteArray, ByteArray, ByteArray>>(pCnt)
+        for (i in 0 until pCnt) {
+            val mpB = c.slice(mpLens[i])
+            val mgB = c.slice(mgLens[i])
+            val qvB = c.slice(qvLens[i])
+            pages[pnos[i]] = Triple(mpB, mgB, qvB)
+        }
+
+        return MidadBlockArchive(
+            blockIdx = blockIdx,
+            editionClass = editionClass,
+            localAtomBank = localGlyphTable?.atomBank ?: localBank,
+            localGlyphTable = localGlyphTable,
+            localRuns = localRuns,
+            localSpans = localSpans,
+            pages = pages,
+        )
+    }
+
+    fun decodeMmor(bytes: ByteArray): MidadMorphPack {
+        val hdr = Cursor(bytes)
+        val magic = hdr.magic()
+        require(magic == "MMOR") { "Expected MMOR, got $magic" }
+        require(hdr.u16() == 1) { "Unsupported MMOR version" }
+        hdr.u32()
+        val c = Cursor(brotliDecompressPlatform(hdr.rest()))
+        val ns = c.u32()
+        val pool = Array(ns) { c.str() }
+        val nr = c.u32()
+        val keys = LongArray(nr)
+        var pk = 0L
+        for (i in 0 until nr) {
+            pk += c.varint().toLong()
+            val s = (pk ushr 16).toInt()
+            val a = ((pk ushr 7) and 0x1FFL).toInt()
+            val wp = (pk and 0x7FL).toInt()
+            keys[i] = WordKeyPacked.of(s, a, wp).packed
+        }
+        val tags = IntArray(nr) { c.varint() }
+        val roots = IntArray(nr) { c.varint() }
+        val lems = IntArray(nr) { c.varint() }
+        val feats = IntArray(nr) { c.varint() }
+        val entries = HashMap<Long, MidadMorphEntry>(nr)
+        for (i in 0 until nr) {
+            entries[keys[i]] = MidadMorphEntry(pool[tags[i]], pool[roots[i]], pool[lems[i]], pool[feats[i]])
+        }
+        return MidadMorphPack(entries)
+    }
+
+    fun decodeMtrf(bytes: ByteArray): MidadTafsirPack {
+        val hdr = Cursor(bytes)
+        val magic = hdr.magic()
+        require(magic == "MTRF") { "Expected MTRF, got $magic" }
+        require(hdr.u16() == 1) { "Unsupported MTRF version" }
+        hdr.u32()
+        val c = Cursor(brotliDecompressPlatform(hdr.rest()))
+        val slug = c.str()
+        val nt = c.u32()
+        val texts = Array(nt) { c.str() }
+        val nr = c.u32()
+        val entries = HashMap<Int, String>(nr)
+        for (i in 0 until nr) {
+            val s = c.u16()
+            val a = c.u16()
+            val ti = c.varint()
+            entries[s * 1000 + a] = texts[ti]
+        }
+        return MidadTafsirPack(slug, entries)
     }
 }

@@ -120,4 +120,19 @@ Built for sub-160 ms cold loads (`1.17–1.90 MiB` first-page boot across `madan
 | `MJUZ v4` | **Tiered `juzXX.mjuz` Shard (`header[4:6] == 0x04 0x00`)** | Production v4 | Bundles a Juz-local `MAG4` atom bank (`juz01`: `914.3 KiB–1.59 MiB`), all Juz `.mpage` layouts, per-page `MAG4` ref chunks, and optional `QVL4` letter hit-boxes into one HTTP fetch alongside `core_masters.midad` + `atoms.zdict`. |
 | `QVL4` | **Columnar Sub-Word Letter & Tashkeel Hit-Box Stream** | Production v4 | Stores quantized `(word_idx, char_start, char_len, codepoint, bbox)` spans for `madani_1441` (`333,220` letters / `261,953` pieces across `604` pages) enabling exact letter-level tap, selection, and Tajweed inspection inside pre-shaped Mushafs. |
 | `MATX` | **Offline Inverted Search Pack (`study/search.matx`)** | Production v4 | Zstd-compressed canonical normalized text (with QUL Uthmani alef equivalence folds) + Arabic triliteral root index (`6,236` ayahs, `1,651` roots, **`254.7 KiB`** / `260,801 B`) for instant offline word/substring/root search. |
-| `MWBW` | **Offline Word-by-Word Gloss Pack (`study/wbw_en.mwbw`)** | Production v4 | Columnar deduplicated English glossary (`83,665` word rows across `6,236` ayahs, **`409.3 KiB`**) powering zero-network tap-for-meaning word inspectors. |
+| `MWBW` | **Offline Word-by-Word Gloss Pack (`study/wbw_*.mwbw`)** | Production v4+ | Columnar deduplicated Word-by-Word glossaries (`wbw_en.mwbw`: `83,665` words across `6,236` ayahs, `409.3 KiB`; extensible per locale `wbw_ur`, `wbw_id`, `wbw_bn`, `wbw_tr`, etc.). |
+
+---
+
+## 7. `MIDAD5` Sub-WOFF2 Split-Streams, `4-Page` Micro-Blocks, & Rich Study (`MAG5` / `MBLK5` / `SLG2` / `QVO3` / `MMOR` / `MTRF`)
+
+Designed to eliminate synchronous Class B `864 ms` cold boots, crush `.WOFF2` losslessly across every vector script, share one native Rust decoder across WebAssembly + Android JNI (`midad-rt`), and package full offline study tools:
+
+| Magic | Role | Key v5 Format Architecture |
+|---|---|---|
+| `MAG5` | **Split-Stream Implied-Midpoint Geometry Table (`Brotli-11` / `Zstd`)** | Separates vector commands into 4 independent homogeneous streams: `ops[]` (nibble-packed 2 ops/byte), `flags_signs[]` (sign bits + `implied_on_curve_midpoint` elision bit), `abs_dx[]` (uintvar), `abs_dy[]` (uintvar), plus optional quantized **`SCLX` variable kashida delta planes** and **`QVL4` sub-word letter span tables**. Compressed via **`Brotli-11`** (`content_flags` records exact compression codec). |
+| `MBLK5` | **`4-Page` Micro-Sharded Block (`blocks/b001.mblk`..)** | Universal 4-page bundle for **both** Class A/C (`madani_1441`, `kfqpc_v1`, `kfqpc_v4`) and Class B (`dk_madina_v2`, `uthmani_hafs_v18`, IndoPak, Riwayat): packs block-local `MAG5` glyphs/atoms + `MAP3` page maps + sliced `MAR3` unique words (`Class B`) + sliced `MAS` Tajweed spans + `QVL4` spans (`~45–120 KB` cold p1 fetch!). |
+| `SLG2` | **Normalized `RGBA16I` Slug GPU Buffer** | Packs each quadratic Bezier `(p0, p1, p2)` into normalized `[-32767..32767]` `Int16` coordinates (`8 B` header-paired / `12 B` unpacked vs `32 B` `RGBA32F`), paired with **monotonically sorted band references** `(curveStart, curveCount)` for instant GLSL ES 3.0 upload and `4×` smaller VRAM footprint. |
+| `QVO3` | **Illuminated Mushaf Chrome & Border Art (`ornaments/chrome.qvo3`)** | Mines genuine calligraphy/floral frames from `ornaments.qvo` (`QVO1`) + QUL headers: full Page 1–2 double-spread frame motifs, 4-corner geometric finials, braided border tiles, and line-anchored `Juz`/`Hizb`/`Sajdah` medallions. |
+| `MMOR` | **Offline Quran Morphology & I'rab (`study/morphology.mmor`)** | Dictionary-columnar table built from `quran-morphology.txt` mapping `(surah, ayah, wordPos)` → `POS` tags, triliteral root, lemma, morphological features, and inflections compressed via `Brotli-11`. |
+| `MTRF` | **Offline Chunked Tafsir (`study/tafsir_*.mtrf`)** | Surah/100-ayah indexed dictionary chunks (`Brotli-11`) compiled from `tafsir-ar-tafsir-muyassar.db` and `tafsir-en-tafisr-ibn-kathir.db` (`< 100 KB` cold chunk fetch, `0` SQLite runtime dep on Web). |

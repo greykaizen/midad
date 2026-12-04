@@ -54,6 +54,7 @@ object MidadLayoutEngine {
         val hifzFeedbackByWord: Map<Long, Int> = emptyMap(),
         val searchHighlightWords: Set<Long> = emptySet(),
         val activeQvlLetterIdx: Int? = null,
+        val isolatedTajweedRuleId: Int? = null,
     )
 
     data class DrawRect(
@@ -164,6 +165,152 @@ object MidadLayoutEngine {
         }
     }
 
+    /** Merge right & left glyph tables for 2-page RTL spreads when left uses per-page glyphs/atoms. */
+    fun mergeGlyphTablesForSpread(
+        right: MidadGlyphTable,
+        left: MidadGlyphTable?,
+    ): MidadGlyphTable {
+        if (left == null || left === right) return right
+        val rightGlyphCount = right.glyphs.size
+        val sameLocalBank = right.atomBank != null && right.atomBank === left.atomBank
+        val rightLocalCount = if (sameLocalBank) 0 else (right.atomBank?.count ?: right.atoms.size)
+
+        val mergedGlyphs = ArrayList<MidadGlyph>(rightGlyphCount + left.glyphs.size)
+        mergedGlyphs.addAll(right.glyphs)
+        for (g in left.glyphs) {
+            val shiftedRefs = if (g.atomRefs.isEmpty() || rightLocalCount == 0) {
+                g.atomRefs
+            } else {
+                g.atomRefs.map { ref ->
+                    if (ref.isShared) ref else ref.copy(atomIdx = ref.atomIdx + rightLocalCount)
+                }
+            }
+            val pathOrLazy: MidadPathData? = if (g.hasMaterializedPath()) g.path else null
+            mergedGlyphs.add(
+                MidadGlyph(
+                    nativeGid = g.nativeGid,
+                    variantTag = g.variantTag,
+                    initialPath = pathOrLazy,
+                    atomRefs = shiftedRefs,
+                    sclxDeltas = g.sclxDeltas,
+                    minX = g.minX,
+                    minY = g.minY,
+                    maxX = g.maxX,
+                    maxY = g.maxY,
+                    lazyPathBuilder = if (pathOrLazy == null) ({ g.path }) else null,
+                )
+            )
+        }
+
+        val mergedCuts: Map<Long, List<MidadPathData>> = if (left.cutLigatures.isEmpty()) {
+            right.cutLigatures
+        } else {
+            HashMap<Long, List<MidadPathData>>(right.cutLigatures.size + left.cutLigatures.size).apply {
+                putAll(right.cutLigatures)
+                for ((k, v) in left.cutLigatures) {
+                    val gIdx = (k ushr 8).toInt() + rightGlyphCount
+                    val pieceCount = (k and 0xFFL).toInt()
+                    put(MidadGlyphTable.cutKey(gIdx, pieceCount), v)
+                }
+            }
+        }
+
+        val (mergedBank, mergedAtomList) = if (sameLocalBank) {
+            Pair(right.atomBank, right.atoms)
+        } else {
+            mergeLocalAtomBanks(right.atomBank, right.atoms, left.atomBank, left.atoms)
+        }
+        return MidadGlyphTable(
+            quant = right.quant,
+            unitsPerEm = right.unitsPerEm,
+            ascender = right.ascender,
+            descender = right.descender,
+            glyphs = mergedGlyphs,
+            cutLigatures = mergedCuts,
+            atoms = mergedAtomList,
+            sharedAtoms = right.sharedAtoms,
+            atomBank = mergedBank,
+            sharedAtomBank = right.sharedAtomBank ?: left.sharedAtomBank,
+        )
+    }
+
+    private fun mergeLocalAtomBanks(
+        aBank: MidadAtomBank?,
+        aList: List<MidadAtom>,
+        bBank: MidadAtomBank?,
+        bList: List<MidadAtom>,
+    ): Pair<MidadAtomBank?, List<MidadAtom>> {
+        if ((bBank == null || bBank.count == 0) && bList.isEmpty()) return Pair(aBank, aList)
+        if ((aBank == null || aBank.count == 0) && aList.isEmpty()) return Pair(bBank, bList)
+        if (aBank != null && bBank != null) {
+            val total = aBank.count + bBank.count
+            val kinds = ByteArray(total)
+            val metas = ByteArray(total)
+            val minX = FloatArray(total)
+            val minY = FloatArray(total)
+            val maxX = FloatArray(total)
+            val maxY = FloatArray(total)
+            val opStarts = IntArray(total)
+            val opCounts = IntArray(total)
+            val coordStarts = IntArray(total)
+            val coordCounts = IntArray(total)
+            val ops = ByteArray(aBank.ops.size + bBank.ops.size)
+            val coords = FloatArray(aBank.coords.size + bBank.coords.size)
+
+            aBank.kinds.copyInto(kinds, 0)
+            bBank.kinds.copyInto(kinds, aBank.count)
+            aBank.windingMetas.copyInto(metas, 0)
+            bBank.windingMetas.copyInto(metas, aBank.count)
+            aBank.minX.copyInto(minX, 0)
+            bBank.minX.copyInto(minX, aBank.count)
+            aBank.minY.copyInto(minY, 0)
+            bBank.minY.copyInto(minY, aBank.count)
+            aBank.maxX.copyInto(maxX, 0)
+            bBank.maxX.copyInto(maxX, aBank.count)
+            aBank.maxY.copyInto(maxY, 0)
+            bBank.maxY.copyInto(maxY, aBank.count)
+
+            aBank.opStarts.copyInto(opStarts, 0)
+            val opBase = aBank.ops.size
+            for (i in 0 until bBank.count) opStarts[aBank.count + i] = opBase + bBank.opStarts[i]
+            aBank.opCounts.copyInto(opCounts, 0)
+            bBank.opCounts.copyInto(opCounts, aBank.count)
+            aBank.ops.copyInto(ops, 0)
+            bBank.ops.copyInto(ops, opBase)
+
+            aBank.coordStarts.copyInto(coordStarts, 0)
+            val coordBase = aBank.coords.size
+            for (i in 0 until bBank.count) coordStarts[aBank.count + i] = coordBase + bBank.coordStarts[i]
+            aBank.coordCounts.copyInto(coordCounts, 0)
+            bBank.coordCounts.copyInto(coordCounts, aBank.count)
+            aBank.coords.copyInto(coords, 0)
+            bBank.coords.copyInto(coords, coordBase)
+
+            val combined = MidadAtomBank(
+                count = total,
+                kinds = kinds,
+                windingMetas = metas,
+                minX = minX,
+                minY = minY,
+                maxX = maxX,
+                maxY = maxY,
+                opStarts = opStarts,
+                opCounts = opCounts,
+                ops = ops,
+                coordStarts = coordStarts,
+                coordCounts = coordCounts,
+                coords = coords,
+            )
+            return Pair(combined, emptyList())
+        }
+        val flatA = aBank?.toAtomList() ?: aList
+        val flatB = bBank?.toAtomList() ?: bList
+        return Pair(null, ArrayList<MidadAtom>(flatA.size + flatB.size).apply {
+            addAll(flatA)
+            addAll(flatB)
+        })
+    }
+
     /** 2-page facing RTL Mushaf spread: rightPage = odd (2k+1), leftPage = even (2k). */
     fun layoutBookSpread(
         rightPage: MidadPage,
@@ -171,11 +318,16 @@ object MidadLayoutEngine {
         glyphTable: MidadGlyphTable,
         tajweed: MidadTajweedPack?,
         options: RenderOptions,
+        leftGlyphTable: MidadGlyphTable? = null,
+        leftTajweed: MidadTajweedPack? = null,
     ): RenderScene {
         val halfW = max(160f, (options.viewportWidth - 24f) * 0.5f)
         val singleOpts = options.copy(layoutMode = MidadLayoutMode.FITTED, viewportWidth = halfW)
         val rightScene = layoutFixedMushaf(rightPage, glyphTable, tajweed, singleOpts, fitted = true)
-        val leftScene = leftPage?.let { layoutFixedMushaf(it, glyphTable, tajweed, singleOpts, fitted = true) }
+        val effLeftTable = leftGlyphTable ?: glyphTable
+        val effLeftTajweed = leftTajweed ?: tajweed
+        val leftGlyphOffset = if (leftGlyphTable != null && leftGlyphTable !== glyphTable) glyphTable.glyphs.size else 0
+        val leftScene = leftPage?.let { layoutFixedMushaf(it, effLeftTable, effLeftTajweed, singleOpts, fitted = true) }
 
         val gutterW = 24f
         val totalW = halfW * 2f + gutterW
@@ -190,10 +342,13 @@ object MidadLayoutEngine {
         rects.add(DrawRect(halfW, 8f, gutterW, totalH - 16f, if (options.theme.isDark) "#22000000" else "#16000000", 2f))
         rules.add(DrawRule(spineX, 10f, spineX, totalH - 10f, options.theme.chromeHex, 1.4f))
 
-        fun appendScene(sc: RenderScene, dx: Float) {
+        fun appendScene(sc: RenderScene, dx: Float, glyphOffset: Int = 0) {
             for (r in sc.rects) rects.add(r.copy(x = r.x + dx))
             for (ru in sc.rules) rules.add(ru.copy(x1 = ru.x1 + dx, x2 = ru.x2 + dx))
-            for (g in sc.glyphs) glyphs.add(g.copy(x = g.x + dx))
+            for (g in sc.glyphs) {
+                val adjIdx = if (glyphOffset > 0 && g.sourceKind == 0 && g.glyphIdx >= 0) g.glyphIdx + glyphOffset else g.glyphIdx
+                glyphs.add(g.copy(x = g.x + dx, glyphIdx = adjIdx))
+            }
             for (hb in sc.hitBoxes) {
                 hitBoxes.add(
                     hb.copy(
@@ -206,8 +361,8 @@ object MidadLayoutEngine {
             }
         }
 
-        if (leftScene != null) appendScene(leftScene, 0f)
-        appendScene(rightScene, halfW + gutterW)
+        if (leftScene != null) appendScene(leftScene, 0f, leftGlyphOffset)
+        appendScene(rightScene, halfW + gutterW, 0)
 
         return RenderScene(totalW, totalH, options.theme.backgroundHex, options.theme.inkHex, rects, rules, glyphs, hitBoxes)
     }
@@ -423,41 +578,104 @@ object MidadLayoutEngine {
                 continue
             }
 
-            // Greedy RTL word-boundary wrapping with ink-overhang reservation
+            // Knuth-Plass DP global line-breaking + curvilinear SCLX kashida justification
             fun mPageRightOv(w: MidadPageWord): Float =
                 if (w.advance > 0f) max(0f, (w.maxX - (w.x + w.advance)) * baseScale) else 0f
             fun mPageLeftOv(w: MidadPageWord): Float =
                 if (w.advance > 0f) max(0f, (w.x - w.minX) * baseScale) else 0f
             fun mPageGap(prev: MidadPageWord, cur: MidadPageWord): Float =
                 max(wordGap, mPageLeftOv(prev) + mPageRightOv(cur) + wordGap * 0.45f)
+            fun mWordElasticity(w: MidadPageWord): Float {
+                for (gi in w.firstGlyphIdx until (w.firstGlyphIdx + w.glyphCount)) {
+                    val gIdx = page.glyphs[gi].glyphIdx
+                    if (glyphTable.glyphs.getOrNull(gIdx)?.sclxDeltas != null) return 1.0f
+                }
+                return if (w.tokenType == MidadTokenType.WORD && w.text.length >= 3) 0.35f else 0f
+            }
 
             val wrappedLines = ArrayList<List<MidadPageWord>>()
-            var row = ArrayList<MidadPageWord>()
-            var rowCoreW = 0f
-            var rowFirstRightOv = 0f
-            for (w in segWords) {
-                val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
-                val rOv = mPageRightOv(w)
-                val lOv = mPageLeftOv(w)
-                if (row.isEmpty()) {
-                    rowFirstRightOv = rOv
-                    rowCoreW = advPx
-                    row.add(w)
-                } else {
-                    val stepGap = mPageGap(row.last(), w)
-                    if (rowFirstRightOv + rowCoreW + stepGap + advPx + lOv > availW) {
-                        wrappedLines.add(row)
-                        row = ArrayList()
-                        row.add(w)
-                        rowFirstRightOv = rOv
-                        rowCoreW = advPx
-                    } else {
-                        rowCoreW += stepGap + advPx
-                        row.add(w)
+            val nW = segWords.size
+            if (options.knuthPlassDp && nW in 2..480) {
+                val dpCost = FloatArray(nW + 1) { Float.POSITIVE_INFINITY }
+                val dpPrev = IntArray(nW + 1) { -1 }
+                dpCost[0] = 0f
+                for (i in 0 until nW) {
+                    if (dpCost[i].isInfinite()) continue
+                    var coreW = 0f
+                    var elastSum = 0f
+                    val firstROv = mPageRightOv(segWords[i])
+                    for (j in (i + 1)..nW) {
+                        val w = segWords[j - 1]
+                        val advPx = max(4f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX)) * baseScale)
+                        coreW = if (j == i + 1) advPx else coreW + mPageGap(segWords[j - 2], w) + advPx
+                        elastSum += mWordElasticity(w)
+                        val totW = firstROv + coreW + mPageLeftOv(w)
+                        if (totW > availW * 1.022f && j > i + 1) break
+                        val isLast = j == nW
+                        var badness = 0f
+                        if (!isLast) {
+                            val ratio = (availW - totW) / max(1f, availW * (0.26f + elastSum * 0.045f))
+                            badness = ratio * ratio * 100f
+                            if (totW < availW * (0.58f - min(0.18f, elastSum * 0.03f))) badness += 600f
+                        } else if (j - i == 1 && nW > 2) {
+                            badness = 350f
+                        }
+                        if (w.tokenType == MidadTokenType.AYAH_MARKER && !isLast) badness -= 16f
+                        val cand = dpCost[i] + 10f + max(0f, badness)
+                        if (cand < dpCost[j]) {
+                            dpCost[j] = cand
+                            dpPrev[j] = i
+                        }
+                    }
+                }
+                if (dpPrev[nW] != -1) {
+                    val breaks = ArrayList<Int>()
+                    var cur = nW
+                    while (cur > 0) {
+                        val prev = dpPrev[cur]
+                        breaks.add(prev)
+                        cur = prev
+                    }
+                    for (k in breaks.indices.reversed()) {
+                        val a = breaks[k]
+                        val b = if (k > 0) breaks[k - 1] else nW
+                        wrappedLines.add(segWords.subList(a, b))
                     }
                 }
             }
-            if (row.isNotEmpty()) wrappedLines.add(row)
+            if (wrappedLines.isEmpty()) {
+                var row = ArrayList<MidadPageWord>()
+                var rowCoreW = 0f
+                var rowFirstRightOv = 0f
+                for (w in segWords) {
+                    val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
+                    val rOv = mPageRightOv(w)
+                    val lOv = mPageLeftOv(w)
+                    if (row.isEmpty()) {
+                        rowFirstRightOv = rOv
+                        rowCoreW = advPx
+                        row.add(w)
+                    } else {
+                        val stepGap = mPageGap(row.last(), w)
+                        if (rowFirstRightOv + rowCoreW + stepGap + advPx + lOv > availW) {
+                            wrappedLines.add(row)
+                            row = ArrayList()
+                            row.add(w)
+                            rowFirstRightOv = rOv
+                            rowCoreW = advPx
+                        } else {
+                            rowCoreW += stepGap + advPx
+                            row.add(w)
+                        }
+                    }
+                }
+                if (row.isNotEmpty()) wrappedLines.add(row)
+            }
+
+            val wordOffsetXByIdx = HashMap<Int, Pair<Float, Float>>(page.words.size)
+            val wordOriginalIdxByRef = IdentityHashMapOrLookup@{ w: MidadPageWord ->
+                page.words.indexOfFirst { it === w || (it.surahNo == w.surahNo && it.ayahNo == w.ayahNo && it.wordPos == w.wordPos) }
+            }
 
             for ((rIdx, rWords) in wrappedLines.withIndex()) {
                 val top = curY - glyphTable.ascender * baseScale
@@ -474,39 +692,59 @@ object MidadLayoutEngine {
                 val nGaps = max(0, rWords.size - 1)
                 val isLast = rIdx == wrappedLines.lastIndex
                 val totalMinW = firstRightOv + sumAdv + baseReqGaps + lastLeftOv
-                val extraPerGap = if (!isLast && nGaps > 0 && totalMinW <= availW) {
-                    min(wordGap * 1.4f, (availW - totalMinW) / nGaps)
-                } else {
-                    0f
-                }
+                val rowHzScale = if (!isLast && rWords.size >= 2 && totalMinW > 0f) {
+                    (availW / totalMinW).coerceIn(0.985f, 1.015f)
+                } else 1.0f
+                val effScale = baseScale * rowHzScale
+                val slackPx = if (!isLast && nGaps > 0) max(0f, availW - totalMinW * rowHzScale) else 0f
+                val extraPerGap = if (slackPx > 0f && nGaps > 0) min(wordGap * 1.15f, slackPx / nGaps) else 0f
 
-                var curRight = rightEdge - firstRightOv
+                var curRight = rightEdge - firstRightOv * rowHzScale
                 val lineHitStart = hitBoxes.size
                 for ((i, w) in rWords.withIndex()) {
-                    val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * baseScale
+                    val advPx = max(1f, (w.advance.takeIf { it > 0f } ?: (w.maxX - w.minX))) * effScale
                     val leftX = curRight - advPx
-                    val dx = leftX - w.x * baseScale
-                    val dy = curY - w.y * baseScale
+                    val dx = leftX - w.x * effScale
+                    val dy = curY - w.y * effScale
+                    val elast = mWordElasticity(w)
+                    val wordSclx = if (!isLast && slackPx > 4f && elast > 0.2f) {
+                        100f + min(55f, (slackPx / availW) * 145f * elast)
+                    } else 100f
+                    val origWIdx = wordOriginalIdxByRef(w)
+                    if (origWIdx >= 0) wordOffsetXByIdx[origWIdx] = dx to dy
                     emitSingleMushafWord(
                         w = w,
                         placedGlyphs = page.glyphs,
                         glyphTable = glyphTable,
                         tajweed = tajweed,
                         options = options,
-                        transformX = { x -> dx + x * baseScale },
-                        transformY = { y -> dy + y * baseScale },
-                        scale = baseScale,
+                        transformX = { x -> dx + x * effScale },
+                        transformY = { y -> dy + y * effScale },
+                        scale = effScale,
                         lineTopPx = top,
                         lineBottomPx = bot,
                         rects = rects,
                         glyphs = glyphs,
                         hitBoxes = hitBoxes,
+                        sclx = wordSclx,
                     )
-                    val gPx = if (i < rWords.lastIndex) mPageGap(w, rWords[i + 1]) + extraPerGap else wordGap
+                    val gPx = if (i < rWords.lastIndex) mPageGap(w, rWords[i + 1]) * rowHzScale + extraPerGap else wordGap
                     curRight = leftX - gPx
                 }
                 fillTapGaps(hitBoxes, lineHitStart, top, bot, leftEdge, rightEdge)
                 curY += lineHeight
+            }
+            if (page.qvlLetters.isNotEmpty() && wordOffsetXByIdx.isNotEmpty()) {
+                for ((li, lt) in page.qvlLetters.withIndex()) {
+                    val off = wordOffsetXByIdx[lt.wordIdx] ?: continue
+                    val px0 = off.first + lt.minX * baseScale
+                    val py0 = off.second + lt.minY * baseScale
+                    val px1 = off.first + lt.maxX * baseScale
+                    val py1 = off.second + lt.maxY * baseScale
+                    if (options.activeQvlLetterIdx == li) {
+                        rects.add(DrawRect(px0 - 1.5f, py0 - 1.5f, max(4f, px1 - px0 + 3f), max(6f, py1 - py0 + 3f), "#660EA5E9", 3f, 0L))
+                    }
+                }
             }
         }
 
@@ -515,6 +753,26 @@ object MidadLayoutEngine {
             2f * options.paddingVertical,
             lastAdaptiveBaseline - glyphTable.descender * baseScale + options.paddingVertical
         )
+        if (options.showChromeBorders) {
+            emitPageChromeAndMarginalia(page, options.viewportWidth, totalH, options, rects, rules, glyphs)
+        }
+        val qvlAdaptive = if (page.qvlLetters.isNotEmpty()) {
+            ArrayList<QvlLetterHitBox>(page.qvlLetters.size).apply {
+                for ((li, lt) in page.qvlLetters.withIndex()) {
+                    val hb = hitBoxes.firstOrNull {
+                        val w = page.words.getOrNull(lt.wordIdx)
+                        w != null && it.surahNo == w.surahNo && it.ayahNo == w.ayahNo && it.wordPos == w.wordPos
+                    }
+                    val origW = page.words.getOrNull(lt.wordIdx)
+                    if (hb != null && origW != null) {
+                        val dx = hb.minX - min(origW.minX, origW.x) * baseScale
+                        val dy = hb.minY - origW.minY * baseScale
+                        add(QvlLetterHitBox(li, lt.wordIdx, lt.charStart, lt.charLen, lt.codepoint, dx + lt.minX * baseScale, dy + lt.minY * baseScale, dx + lt.maxX * baseScale, dy + lt.maxY * baseScale))
+                    }
+                }
+            }
+        } else emptyList()
+
         return RenderScene(
             width = options.viewportWidth,
             height = totalH,
@@ -524,6 +782,7 @@ object MidadLayoutEngine {
             rules = rules,
             glyphs = glyphs,
             hitBoxes = hitBoxes,
+            qvlLetterBoxes = qvlAdaptive,
         )
     }
 
@@ -937,6 +1196,7 @@ object MidadLayoutEngine {
         rects: MutableList<DrawRect>,
         glyphs: MutableList<GlyphDraw>,
         hitBoxes: MutableList<WordHitBox>,
+        sclx: Float = 100f,
     ) {
         val wk = WordKeyPacked.of(w.surahNo, w.ayahNo, w.wordPos).packed
         val ayahKey = w.surahNo * 1000 + w.ayahNo
@@ -965,7 +1225,7 @@ object MidadLayoutEngine {
                 y = transformY(pg.y),
                 scale = scale,
                 scaleX = scale,
-                sclx = 100f,
+                sclx = sclx,
                 charStart = pg.charStart,
                 charEnd = pg.charEnd,
                 isLigature = pg.isLigature,
@@ -1133,7 +1393,8 @@ object MidadLayoutEngine {
                     firstLetterOnly && subStart > 0 -> 0.08f
                     else -> 1f
                 }
-                val alpha = baseA * markAlphaMult * pacerMult
+                val isoMult = if (options.isolatedTajweedRuleId != null && ruleId != options.isolatedTajweedRuleId) 0.22f else 1f
+                val alpha = baseA * markAlphaMult * pacerMult * isoMult
                 val hex = resolveGlyphHex(ruleId, isMark, options)
                 glyphs.add(GlyphDraw(0, glyphIdx, pIdx, cutPieces.size, x, y, scale, hex, alpha, wordKey, ruleId, sclx, scaleX, roleCode, audioProgress))
                 if (options.accessibleTajweed && ruleId in 1..8 && options.tajweedEnabled) {
@@ -1153,7 +1414,8 @@ object MidadLayoutEngine {
             firstLetterOnly && charStart > 0 -> 0.08f
             else -> 1f
         }
-        val alpha = baseA * markAlphaMult * pacerMult
+        val isoMult = if (options.isolatedTajweedRuleId != null && ruleId != options.isolatedTajweedRuleId) 0.22f else 1f
+        val alpha = baseA * markAlphaMult * pacerMult * isoMult
         val hex = resolveGlyphHex(ruleId, isMark, options)
         glyphs.add(GlyphDraw(0, glyphIdx, -1, 1, x, y, scale, hex, alpha, wordKey, ruleId, sclx, scaleX, roleCode, audioProgress))
         if (options.accessibleTajweed && ruleId in 1..8 && options.tajweedEnabled && glyphIdx in glyphTable.glyphs.indices) {
@@ -1323,28 +1585,69 @@ object MidadLayoutEngine {
         val mX = max(8f, options.paddingHorizontal * 0.55f)
         val mY = max(8f, options.paddingVertical * 0.55f)
         val tint = options.theme.chromeHex
-        // Illuminated inner+outer hairline double frame around Mushaf page
-        rules.add(DrawRule(mX, mY, totalW - mX, mY, tint, 1.1f))
-        rules.add(DrawRule(mX, totalH - mY, totalW - mX, totalH - mY, tint, 1.1f))
-        rules.add(DrawRule(mX, mY, mX, totalH - mY, tint, 1.1f))
-        rules.add(DrawRule(totalW - mX, mY, totalW - mX, totalH - mY, tint, 1.1f))
+        val isSpreadCover = page.pageNumber in 1..2
+
+        // Multi-tiered illuminated Mushaf double border (outer rule + inner fine rule + corner step ticks)
+        val outerGap = if (isSpreadCover) 5.5f else 3.5f
+        val ox0 = max(2f, mX - outerGap)
+        val oy0 = max(2f, mY - outerGap)
+        val ox1 = totalW - ox0
+        val oy1 = totalH - oy0
+        rules.add(DrawRule(ox0, oy0, ox1, oy0, tint, if (isSpreadCover) 1.7f else 1.3f))
+        rules.add(DrawRule(ox0, oy1, ox1, oy1, tint, if (isSpreadCover) 1.7f else 1.3f))
+        rules.add(DrawRule(ox0, oy0, ox0, oy1, tint, if (isSpreadCover) 1.7f else 1.3f))
+        rules.add(DrawRule(ox1, oy0, ox1, oy1, tint, if (isSpreadCover) 1.7f else 1.3f))
+
+        rules.add(DrawRule(mX, mY, totalW - mX, mY, tint, 0.9f))
+        rules.add(DrawRule(mX, totalH - mY, totalW - mX, totalH - mY, tint, 0.9f))
+        rules.add(DrawRule(mX, mY, mX, totalH - mY, tint, 0.9f))
+        rules.add(DrawRule(totalW - mX, mY, totalW - mX, totalH - mY, tint, 0.9f))
+
+        // Corner step-braid accents around frame
+        val tick = if (isSpreadCover) 18f else 12f
+        rules.add(DrawRule(ox0 + tick, oy0 - 2f, ox0 + tick, mY + 2f, tint, 0.8f))
+        rules.add(DrawRule(ox1 - tick, oy0 - 2f, ox1 - tick, mY + 2f, tint, 0.8f))
+        rules.add(DrawRule(ox0 + tick, mY.let { totalH - it - 2f }, ox0 + tick, oy1 + 2f, tint, 0.8f))
+        rules.add(DrawRule(ox1 - tick, mY.let { totalH - it - 2f }, ox1 - tick, oy1 + 2f, tint, 0.8f))
 
         val chrome = options.chromePack ?: return
         val finial = chrome.item("page_corner_finial")
         if (finial != null) {
             val fIdx = chrome.items.indexOf(finial)
-            val s = 14f / max(1f, finial.path.maxX - finial.path.minX)
-            glyphs.add(GlyphDraw(2, fIdx, -1, 1, mX + 2f, mY + 2f, s, tint, 0.72f, 0L, 0, role = 2))
+            val fw = max(1f, finial.path.maxX - finial.path.minX)
+            val fh = max(1f, finial.path.maxY - finial.path.minY)
+            val fSize = if (isSpreadCover) 22f else 15f
+            val s = fSize / fw
+            val pad = 1.5f
+            // Render symmetrical finials at all 4 corners cleanly
+            glyphs.add(GlyphDraw(2, fIdx, -1, 1, mX + pad, mY + pad, s, tint, 0.82f, 0L, 0, role = 2))
+            glyphs.add(GlyphDraw(2, fIdx, -1, 1, totalW - mX - pad, mY + pad, s, tint, 0.82f, 0L, 0, scaleX = -s, role = 2))
+            glyphs.add(GlyphDraw(2, fIdx, -1, 1, mX + pad, totalH - mY - pad, -s, tint, 0.82f, 0L, 0, scaleX = s, role = 2))
+            glyphs.add(GlyphDraw(2, fIdx, -1, 1, totalW - mX - pad, totalH - mY - pad, -s, tint, 0.82f, 0L, 0, scaleX = -s, role = 2))
         }
+
+        if (isSpreadCover) {
+            val crown = chrome.item("page_crown_medallion") ?: chrome.item("rub_el_hizb_star")
+            if (crown != null) {
+                val cIdx = chrome.items.indexOf(crown)
+                val cw = max(1f, crown.path.maxX - crown.path.minX)
+                val cs = 22f / cw
+                glyphs.add(GlyphDraw(2, cIdx, -1, 1, totalW * 0.5f - 11f, max(1f, oy0 - 11f), cs, tint, 0.88f, 0L, 0, role = 2))
+                glyphs.add(GlyphDraw(2, cIdx, -1, 1, totalW * 0.5f - 11f, totalH - mY - 7f, cs, tint, 0.88f, 0L, 0, role = 2))
+            }
+        }
+
         val rubStar = chrome.item("rub_el_hizb_star")
         if (rubStar != null && page.marginalia.isNotEmpty()) {
             val rIdx = chrome.items.indexOf(rubStar)
-            val rs = 14f / max(1f, rubStar.path.maxX - rubStar.path.minX)
-            for ((mi, mg) in page.marginalia.take(3).withIndex()) {
-                val my = mY + 42f + mi * 44f
-                val mx = if (page.pageNumber % 2 == 1) mX - 6f else totalW - mX - 8f
-                glyphs.add(GlyphDraw(2, rIdx, -1, 1, mx, my, rs, tint, 0.85f, 0L, 0, role = 2))
-                rects.add(DrawRect(mx, my + 16f, 14f, 3f, tint, 1.5f))
+            val rs = 15f / max(1f, rubStar.path.maxX - rubStar.path.minX)
+            val contentH = max(1f, totalH - 2f * mY)
+            val lineStep = contentH / max(1, page.lines.size).toFloat()
+            for ((mi, mg) in page.marginalia.take(4).withIndex()) {
+                val lineFraction = ((mg.anchorLine.coerceIn(0, max(0, page.lines.size - 1)) + 0.5f) / max(1, page.lines.size).toFloat())
+                val my = mY + lineFraction * contentH - 7.5f + mi * 0.1f + (if (page.lines.isEmpty()) lineStep * mi else 0f)
+                val mx = if (page.pageNumber % 2 == 1) max(1f, ox0 - 8f) else min(totalW - 16f, ox1 - 7f)
+                glyphs.add(GlyphDraw(2, rIdx, -1, 1, mx, my, rs, tint, 0.9f, 0L, 0, role = 2))
             }
         }
     }

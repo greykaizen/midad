@@ -135,6 +135,7 @@ uniform sampler2D uCurveTex;
 uniform highp usampler2D uHeaderTex;
 uniform highp usampler2D uRefTex;
 uniform float uStemWeight;
+uniform float uGammaPow;
 uniform float uGrain;
 
 in vec2 vAtomPos;
@@ -259,6 +260,8 @@ void main() {
   float cov = clamp((abs(xcov) * xwgt + abs(ycov) * ywgt) / denom, 0.0, 1.0);
   cov = clamp(max(cov, 0.5 * (clamp(abs(xcov), 0.0, 1.0) + clamp(abs(ycov), 0.0, 1.0))), 0.0, 1.0);
   if (cov <= 0.004) discard;
+  // Luminance-aware perceptual stem-darkening gamma curve (sharpens small harakat on paper, avoids AMOLED halo)
+  cov = pow(cov, max(0.55, uGammaPow));
 
   float grain = 1.0;
   if (uGrain > 0.001) {
@@ -318,6 +321,7 @@ export class WebGL2SlugRenderer {
   private uViewportLoc: WebGLUniformLocation | null;
   private uCameraLoc: WebGLUniformLocation | null;
   private uStemWeightLoc: WebGLUniformLocation | null;
+  private uGammaPowLoc: WebGLUniformLocation | null;
   private uGrainLoc: WebGLUniformLocation | null;
   private uCurveTexLoc: WebGLUniformLocation | null;
   private uHeaderTexLoc: WebGLUniformLocation | null;
@@ -352,6 +356,7 @@ export class WebGL2SlugRenderer {
     this.uViewportLoc = gl.getUniformLocation(this.prog, "uViewport");
     this.uCameraLoc = gl.getUniformLocation(this.prog, "uCamera");
     this.uStemWeightLoc = gl.getUniformLocation(this.prog, "uStemWeight");
+    this.uGammaPowLoc = gl.getUniformLocation(this.prog, "uGammaPow");
     this.uGrainLoc = gl.getUniformLocation(this.prog, "uGrain");
     this.uCurveTexLoc = gl.getUniformLocation(this.prog, "uCurveTex");
     this.uHeaderTexLoc = gl.getUniformLocation(this.prog, "uHeaderTex");
@@ -535,7 +540,10 @@ export class WebGL2SlugRenderer {
       gl.useProgram(this.prog);
       gl.uniform2f(this.uViewportLoc, viewportW, viewportH);
       gl.uniform3f(this.uCameraLoc, camera.panX, camera.panY, camera.zoom);
+      const bgLum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb;
+      const gammaPow = bgLum > 0.5 ? 0.80 : 1.12;
       gl.uniform1f(this.uStemWeightLoc, stemWeight);
+      gl.uniform1f(this.uGammaPowLoc, gammaPow);
       gl.uniform1f(this.uGrainLoc, grain);
 
       gl.activeTexture(gl.TEXTURE0);

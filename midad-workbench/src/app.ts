@@ -23,6 +23,9 @@ function toI8(out: Uint8Array): Int8Array {
 // Register synchronous fzstd fallback immediately, then upgrade to zstd-wasm inside init()
 bridge.registerZstdDecoder((bytes: Int8Array) => toI8(fzstdDecompress(toU8(bytes))));
 
+let rtWasm: any = null;
+let brotliMode = "uninit";
+
 async function initZstdRuntime() {
   try {
     await zstdWasmInit("/zstd.wasm");
@@ -34,6 +37,28 @@ async function initZstdRuntime() {
     zstdMode = "zstd-wasm";
   } catch (e) {
     console.warn("zstd-wasm init fallback -> fzstd", e);
+  }
+}
+
+async function initBrotliRuntime() {
+  try {
+    const resp = await fetch("/midad_rt.wasm");
+    const ab = await resp.arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(ab, {});
+    rtWasm = instance.exports;
+    bridge.registerBrotliDecoder((bytes: Int8Array) => {
+      const len = bytes.length;
+      const inPtr = rtWasm.rt_alloc(len);
+      new Uint8Array(rtWasm.memory.buffer, inPtr, len).set(toU8(bytes));
+      const outLen = rtWasm.rt_brotli_decompress(inPtr, len);
+      rtWasm.rt_free(inPtr, len);
+      if (outLen <= 0) throw new Error("midad_rt.wasm brotli decompress failed");
+      const outPtr = rtWasm.rt_bytes_ptr();
+      return new Int8Array(new Uint8Array(rtWasm.memory.buffer, outPtr, outLen).slice().buffer);
+    });
+    brotliMode = "midad-rt.wasm";
+  } catch (e) {
+    console.warn("midad_rt.wasm init failed", e);
   }
 }
 
@@ -51,6 +76,8 @@ interface CatalogMeta {
     wordRefMode?: boolean;
     pagedGlyphs?: boolean;
     chunkMode?: string;
+    blockSize?: number;
+    coreMastersV5File?: string;
     pageCount: number;
   }>;
   ornaments: {
@@ -86,6 +113,7 @@ const pageCache = new Map<string, any>();
 const slgCache = new Map<string, any>();
 const matCache = new Map<string, any>();
 const zdictCache = new Map<string, Int8Array | null>();
+const blockCache = new Map<string, any>();
 const path2dCache = new Map<string, Path2D>();
 const sharedArena = bridge.createArena();
 
@@ -95,7 +123,9 @@ let ornamentsTableHandle: any = null;
 let chromeHandle: any = null;
 let studyHandle: any = null;
 let searchHandle: any = null;
-let wbwHandle: any = null;
+const wbwCache = new Map<string, any>();
+let morphHandle: any = null;
+const tafsirCache = new Map<string, any>();
 let waqfGlossary: Record<number, { symbol: string; name: string; rule: string }> = {};
 
 const cached2D = new Cached2DRenderer();
@@ -130,6 +160,9 @@ const state = {
   hifzPacerCutoff: -1,
   hideAyahMarkers: false,
   activeQvlLetterIdx: -1,
+  isolatedTajweedRuleId: 0,
+  wbwLang: "en",
+  tafsirSlug: "muyassar_ar",
   compareRiwayah: "",
   reciter: "al_afasy",
   activeAudioMs: -1,
@@ -264,6 +297,49 @@ async function loadJuz30PageBundle(editionId: string, page: number, runsHandle: 
   const pageHandle = archive.decodePageMap(page, runsHandle);
   const pageMag = archive.decodePageMag(page, masterTable, zdict);
   return { pageHandle, pageMag, masterTable, masterKey };
+}
+
+async function getBlockArchive(editionId: string, blockIdx: number) {
+  const key = `${editionId}:blk${blockIdx}`;
+  let h = blockCache.get(key);
+  if (!h) {
+    const pad = String(blockIdx).padStart(3, "0");
+    const raw = await fetchBytes(`/packs/mushaf/${editionId}/blocks/b${pad}.mblk`);
+    h = bridge.decodeMblk5(raw);
+    if (blockCache.size >= 8) {
+      const oldest = blockCache.keys().next().value;
+      if (oldest) blockCache.delete(oldest);
+    }
+    blockCache.set(key, h);
+  }
+  return h;
+}
+
+async function loadMblk5PageBundle(editionId: string, page: number, meta: any) {
+  const blockSize = meta?.blockSize ?? 4;
+  const blockIdx = 1 + Math.floor((page - 1) / blockSize);
+  const blk = await getBlockArchive(editionId, blockIdx);
+  let masterTable: any = null;
+  let masterKey = `mushaf:${editionId}:core5`;
+  if (blk.editionClass === 0) {
+    masterTable = magCache.get(masterKey);
+    if (!masterTable) {
+      const coreFile = meta?.coreMastersV5File ?? "core_masters_v5.midad";
+      const coreBytes = await fetchBytes(`/packs/mushaf/${editionId}/${coreFile}`);
+      masterTable = bridge.decodeMag5(coreBytes, null);
+      magCache.set(masterKey, masterTable);
+    }
+  }
+  const pageHandle = blk.decodePageMap(page, null);
+  const pageMag = blk.decodePageMag(page, masterTable);
+  const localTaj = blk.localSpans();
+  // Quietly prefetch adjacent block after initial paint without blocking
+  const nextBlk = blockIdx + 1;
+  const maxBlk = meta?.blockCount ?? 999;
+  if (nextBlk <= maxBlk) {
+    setTimeout(() => { getBlockArchive(editionId, nextBlk).catch(() => {}); }, 25);
+  }
+  return { blk, pageHandle, pageMag, localTaj, masterTable, masterKey };
 }
 
 async function getMas(url: string) {
@@ -463,48 +539,75 @@ async function renderCurrent() {
   if (state.surface === "mushaf") {
     const meta = catalog.mushaf.find((m) => m.editionId === state.edition);
     const pad = String(state.page).padStart(3, "0");
-    const runsHandle = meta?.wordRefMode
-      ? await getMar(`mushaf:${state.edition}`, `/packs/mushaf/${state.edition}/runs.midad`, meta?.scriptCode ?? "")
-      : null;
 
     let pageHandle: any;
     let leftPageHandle: any = null;
-    const isTieredJuz = meta?.chunkMode === "juz30" || meta?.chunkMode === "juz30_tiered";
-    if (isTieredJuz) {
-      const bundle = await loadJuz30PageBundle(state.edition, state.page, runsHandle, meta?.chunkMode);
+    let leftGlyphsHandle: any = null;
+    let tajHandle: any = null;
+    let leftTajHandle: any = null;
+    if (meta?.chunkMode === "mblk5_4p") {
+      const bundle = await loadMblk5PageBundle(state.edition, state.page, meta);
       primaryKey = `mushaf:${state.edition}:p${pad}`;
       primaryTable = bundle.pageMag;
-      slugSourceTable = meta?.chunkMode === "juz30_tiered" ? bundle.pageMag : bundle.masterTable;
-      slgPackDir = bundle.masterKey;
+      slugSourceTable = bundle.pageMag;
+      slgPackDir = bundle.blk.editionClass === 0 ? bundle.masterKey : primaryKey;
       pageHandle = bundle.pageHandle;
+      tajHandle = bundle.localTaj ?? (meta?.supportsTajweed ? await getMas(`/packs/mushaf/${state.edition}/spans.midad`) : null);
       if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
-        const lBundle = await loadJuz30PageBundle(state.edition, state.page + 1, runsHandle, meta?.chunkMode);
+        const lBundle = await loadMblk5PageBundle(state.edition, state.page + 1, meta);
         leftPageHandle = lBundle.pageHandle;
+        leftGlyphsHandle = lBundle.pageMag;
+        leftTajHandle = lBundle.localTaj ?? tajHandle;
       }
     } else {
-      primaryKey = meta?.pagedGlyphs ? `mushaf:${state.edition}:p${pad}` : `mushaf:${state.edition}`;
-      const magUrl = meta?.pagedGlyphs
-        ? `/packs/mushaf/${state.edition}/pages/p${pad}.glyphs.midad`
-        : `/packs/mushaf/${state.edition}/glyphs.midad`;
-      primaryTable = await getMag(primaryKey, magUrl);
-      slugSourceTable = primaryTable;
-      pageHandle = await getPage(state.edition, state.page, runsHandle);
-      if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
-        leftPageHandle = await getPage(state.edition, state.page + 1, runsHandle);
+      const runsHandle = meta?.wordRefMode
+        ? await getMar(`mushaf:${state.edition}`, `/packs/mushaf/${state.edition}/runs.midad`, meta?.scriptCode ?? "")
+        : null;
+      const isTieredJuz = meta?.chunkMode === "juz30" || meta?.chunkMode === "juz30_tiered";
+      if (isTieredJuz) {
+        const bundle = await loadJuz30PageBundle(state.edition, state.page, runsHandle, meta?.chunkMode);
+        primaryKey = `mushaf:${state.edition}:p${pad}`;
+        primaryTable = bundle.pageMag;
+        slugSourceTable = meta?.chunkMode === "juz30_tiered" ? bundle.pageMag : bundle.masterTable;
+        slgPackDir = bundle.masterKey;
+        pageHandle = bundle.pageHandle;
+        if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
+          const lBundle = await loadJuz30PageBundle(state.edition, state.page + 1, runsHandle, meta?.chunkMode);
+          leftPageHandle = lBundle.pageHandle;
+          leftGlyphsHandle = lBundle.pageMag;
+        }
+      } else {
+        primaryKey = meta?.pagedGlyphs ? `mushaf:${state.edition}:p${pad}` : `mushaf:${state.edition}`;
+        const magUrl = meta?.pagedGlyphs
+          ? `/packs/mushaf/${state.edition}/pages/p${pad}.glyphs.midad`
+          : `/packs/mushaf/${state.edition}/glyphs.midad`;
+        primaryTable = await getMag(primaryKey, magUrl);
+        slugSourceTable = primaryTable;
+        pageHandle = await getPage(state.edition, state.page, runsHandle);
+        if (state.layoutMode === "RTL_FACING_SPREAD" && state.page + 1 <= (meta?.pageCount ?? 604)) {
+          leftPageHandle = await getPage(state.edition, state.page + 1, runsHandle);
+          if (meta?.pagedGlyphs) {
+            const lPad = String(state.page + 1).padStart(3, "0");
+            leftGlyphsHandle = await getMag(`mushaf:${state.edition}:p${lPad}`, `/packs/mushaf/${state.edition}/pages/p${lPad}.glyphs.midad`);
+          }
+        }
+        if (!meta?.pagedGlyphs) slgPackDir = `mushaf/${state.edition}`;
       }
-      if (!meta?.pagedGlyphs) slgPackDir = `mushaf/${state.edition}`;
+      tajHandle = meta?.supportsTajweed ? await getMas(`/packs/mushaf/${state.edition}/spans.midad`) : null;
+      leftTajHandle = tajHandle;
     }
-    const tajHandle = meta?.supportsTajweed ? await getMas(`/packs/mushaf/${state.edition}/spans.midad`) : null;
     tDecodeEnd = performance.now();
     const searchHlArr = Float64Array.from(state.searchHighlightWords);
     const fbKeys = Float64Array.from(state.hifzFeedbackWords.keys());
     const fbCodes = Int32Array.from(state.hifzFeedbackWords.values());
 
-    scene = bridge.layoutMushafPageV4(
+    scene = bridge.layoutMushafPageV5(
       pageHandle,
       leftPageHandle,
       primaryTable,
+      leftGlyphsHandle,
       tajHandle,
+      leftTajHandle,
       ornamentsHandle,
       chromeHandle,
       studyHandle,
@@ -520,6 +623,7 @@ async function renderCurrent() {
       state.hifzMask,
       state.hideAyahMarkers,
       state.activeQvlLetterIdx,
+      state.isolatedTajweedRuleId,
       state.activeWord.surah,
       state.activeWord.ayah,
       state.activeWord.wordPos,
@@ -535,6 +639,12 @@ async function renderCurrent() {
       fbKeys,
       fbCodes
     );
+    if (leftGlyphsHandle && !primaryTable.sameTable(leftGlyphsHandle)) {
+      primaryKey = `${primaryKey}:spread`;
+      primaryTable = scene.primaryTableHandle();
+      slugSourceTable = primaryTable;
+      slgPackDir = primaryKey;
+    }
   } else if (state.surface === "ayah") {
     const meta = catalog.ayah.find((a) => a.fontId === state.fontId);
     primaryKey = `ayah:${state.fontId}`;
@@ -624,7 +734,9 @@ async function renderCurrent() {
   if (state.backend === "slug" && slugSourceTable && (slugSourceTable.effectiveAtomCount > 0 || slgPackDir)) {
     const useCompactPerPage = primaryTable && (
       (primaryTable.atomCount === 0 && primaryTable.sharedAtomCount > 0) ||
-      Boolean(slgPackDir?.endsWith(":core"))
+      Boolean(slgPackDir?.endsWith(":core")) ||
+      Boolean(slgPackDir?.endsWith(":core5")) ||
+      slgPackDir === primaryKey
     );
     const slgKey = useCompactPerPage ? primaryKey : (slgPackDir ?? primaryKey);
     let slgHandle = slgCache.get(slgKey);
@@ -665,7 +777,7 @@ async function renderCurrent() {
           state.loupeEnabled ? 1.0 : 0.0,
           state.camera
         );
-        usedBackend = `WebGL2 Slug v4 Unified (${stats.renderedAtoms} atoms, ${stats.sdfCount} SDF, ${zstdMode})`;
+        usedBackend = `WebGL2 Slug v5 (${stats.renderedAtoms} atoms, ${stats.sdfCount} SDF, ${brotliMode})`;
         gpuLabel = `${stats.uploadMs.toFixed(2)}/${stats.drawMs.toFixed(2)}ms`;
         lastSlugPackKey = slgKey;
       } catch (e) {
@@ -858,6 +970,9 @@ function applyUrlParams() {
   if (p.has("mutashabihat")) state.mutashabihat = p.get("mutashabihat") === "1";
   if (p.has("hideAyah")) state.hideAyahMarkers = p.get("hideAyah") === "1";
   if (p.has("qvlLetter")) state.activeQvlLetterIdx = Number(p.get("qvlLetter"));
+  if (p.has("isoRule")) state.isolatedTajweedRuleId = Number(p.get("isoRule"));
+  if (p.has("wbwLang")) state.wbwLang = p.get("wbwLang")!;
+  if (p.has("tafsir")) state.tafsirSlug = p.get("tafsir")!;
   if (p.has("search")) state.searchQuery = p.get("search")!;
   if (p.has("zoom")) state.camera = { panX: -20, panY: -20, zoom: Number(p.get("zoom")) };
   if (p.has("hifzHeatmap") && p.get("hifzHeatmap") === "1") {
@@ -888,19 +1003,45 @@ async function getSearchIndex() {
   return searchHandle;
 }
 
-async function getWbwPack() {
-  if (!wbwHandle) {
+async function getWbwPack(lang = state.wbwLang) {
+  let h = wbwCache.get(lang);
+  if (!h) {
     try {
-      wbwHandle = bridge.decodeMwbw(await fetchBytes("/packs/study/wbw_en.mwbw"));
+      h = bridge.decodeMwbw(await fetchBytes(`/packs/study/wbw_${lang}.mwbw`));
     } catch {
-      wbwHandle = null;
+      h = null;
+    }
+    wbwCache.set(lang, h);
+  }
+  return h;
+}
+
+async function getMorphPack() {
+  if (!morphHandle) {
+    try {
+      morphHandle = bridge.decodeMmor(await fetchBytes("/packs/study/morphology.mmor"));
+    } catch {
+      morphHandle = null;
     }
   }
-  return wbwHandle;
+  return morphHandle;
+}
+
+async function getTafsirPack(slug = state.tafsirSlug) {
+  let h = tafsirCache.get(slug);
+  if (!h) {
+    try {
+      h = bridge.decodeMtrf(await fetchBytes(`/packs/study/tafsir_${slug}.mtrf`));
+    } catch {
+      h = null;
+    }
+    tafsirCache.set(slug, h);
+  }
+  return h;
 }
 
 async function init() {
-  await initZstdRuntime();
+  await Promise.all([initZstdRuntime(), initBrotliRuntime()]);
   const legend = document.getElementById("tajweedLegend")!;
   for (const item of TAJWEED_LEGEND) {
     const el = document.createElement("div");
@@ -1039,9 +1180,25 @@ async function init() {
   tSel.value = state.theme;
   tSel.onchange = () => { state.theme = tSel.value; renderCurrent(); };
 
-  const rSel = document.getElementById("riwayahSelect") as HTMLSelectElement;
+    const rSel = document.getElementById("riwayahSelect") as HTMLSelectElement;
   rSel.value = state.compareRiwayah;
   rSel.onchange = () => { state.compareRiwayah = rSel.value; renderCurrent(); };
+
+  const isoSel = document.getElementById("isoRuleSelect") as HTMLSelectElement | null;
+  if (isoSel) {
+    isoSel.value = String(state.isolatedTajweedRuleId);
+    isoSel.onchange = () => { state.isolatedTajweedRuleId = Number(isoSel.value); renderCurrent(); };
+  }
+  const wbwSel = document.getElementById("wbwLangSelect") as HTMLSelectElement | null;
+  if (wbwSel) {
+    wbwSel.value = state.wbwLang;
+    wbwSel.onchange = () => { state.wbwLang = wbwSel.value; };
+  }
+  const tafSel = document.getElementById("tafsirSelect") as HTMLSelectElement | null;
+  if (tafSel) {
+    tafSel.value = state.tafsirSlug;
+    tafSel.onchange = () => { state.tafsirSlug = tafSel.value; };
+  }
 
   const wRange = document.getElementById("widthRange") as HTMLInputElement;
   wRange.value = String(state.viewportWidth);
@@ -1120,10 +1277,7 @@ async function init() {
       const elapsed = performance.now() - state.audioOriginPerf;
       const span = state.audioEndMs - state.audioStartMs;
       state.activeAudioMs = state.audioStartMs + (elapsed % span);
-      const benchBtn = document.getElementById("bench60Btn");
-  if (benchBtn) benchBtn.onclick = () => { runBench60Frames(); };
-
-  await renderCurrent();
+      await renderCurrent();
       state.audioRafId = requestAnimationFrame(tick);
     };
     state.audioRafId = requestAnimationFrame(tick);
@@ -1198,10 +1352,19 @@ async function init() {
     state.activeRootStr = state.mutashabihat && hit.root ? hit.root : "";
     renderCurrent();
 
-    const wbw = await getWbwPack();
+    const [wbw, morph, tafsir] = await Promise.all([
+      getWbwPack(state.wbwLang),
+      getMorphPack(),
+      getTafsirPack(state.tafsirSlug),
+    ]);
     const wbwRaw = wbw && hit.wordPos > 0 ? wbw.wordGlossJson(hit.surah, hit.ayah, hit.wordPos) : null;
     const wbwObj = wbwRaw ? JSON.parse(wbwRaw) : null;
-    const wbwHtml = wbwObj ? ` | <strong>WBW:</strong> "${wbwObj.gloss}" <em style="color:var(--muted)">(${wbwObj.translit})</em>` : "";
+    const wbwHtml = wbwObj ? ` | <strong>WBW (${state.wbwLang}):</strong> "${wbwObj.gloss}" <em style="color:var(--muted)">(${wbwObj.translit})</em>` : "";
+    const mmRaw = morph && hit.wordPos > 0 ? morph.lookupJson(hit.surah, hit.ayah, hit.wordPos) : "";
+    const mmObj = mmRaw ? JSON.parse(mmRaw) : null;
+    const mmHtml = mmObj ? ` | <strong>POS:</strong> ${mmObj.pos}${mmObj.lemma ? ` (${mmObj.lemma})` : ""}` : "";
+    const tafText = tafsir ? tafsir.lookup(hit.surah, hit.ayah) : "";
+    const tafHtml = tafText ? `<div style="margin-top:4px;font-size:12px;color:var(--muted)" dir="${state.tafsirSlug.endsWith("_ar") ? "rtl" : "ltr"}"><strong>Tafsir (${state.tafsirSlug}):</strong> ${tafText.slice(0, 220)}${tafText.length > 220 ? "…" : ""}</div>` : "";
     const waqf = hit.waqfCode && waqfGlossary[hit.waqfCode] ? ` | <strong style="color:#f59e0b">Waqf ${waqfGlossary[hit.waqfCode].symbol}:</strong> ${waqfGlossary[hit.waqfCode].name}` : "";
     const rootInfo = hit.root ? ` | <strong>Root:</strong> <span dir="rtl">${hit.root}</span>` : "";
     const makhrajInfo = sub ? ` | <strong>Letter/Slot #${sub.letterSlot + 1}</strong> (chars ${sub.charStart}..${sub.charEnd})` : "";
@@ -1209,7 +1372,7 @@ async function init() {
     const tjHtml = hit.tajweed
       ? `<span style="color:${hit.tajweed.darkHex};font-weight:600">${hit.tajweed.name}</span> — ${hit.tajweed.description}`
       : `<span style="color:var(--muted)">No Tajweed rule</span>`;
-    insp.innerHTML = `<div><strong style="font-size:20px;margin-right:10px" dir="rtl">${hit.text}</strong> [${hit.surah}:${hit.ayah}:${hit.wordPos}] (${hit.tokenType})${wbwHtml}${makhrajInfo}${rootInfo}${waqf}${riwayahInfo}</div><div>${tjHtml}</div>`;
+    insp.innerHTML = `<div><strong style="font-size:20px;margin-right:10px" dir="rtl">${hit.text}</strong> [${hit.surah}:${hit.ayah}:${hit.wordPos}] (${hit.tokenType})${wbwHtml}${mmHtml}${makhrajInfo}${rootInfo}${waqf}${riwayahInfo}</div><div>${tjHtml}</div>${tafHtml}`;
   };
 
   // GPU uCamera wheel zoom on canvas without CPU relayout

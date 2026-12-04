@@ -388,22 +388,65 @@ def compile_qvo2_pack(out_dir: Path | None = None) -> dict:
         if merged_cmds:
             items.append(Qvo2Item(f"surah_{sno:03d}", 1, compute_commands_bbox(merged_cmds), merged_cmds))
 
-    # Synthesize precision geometric octagonal Rub-el-Hizb & illuminated corner finial so borders never rasterize
-    oct_r = 100.0
-    sq_a = oct_r * 0.72
-    rub_cmds: list[tuple] = [
-        ("M", oct_r, 0.0), ("L", 2 * oct_r, oct_r), ("L", oct_r, 2 * oct_r), ("L", 0.0, oct_r), ("Z",),
-        ("M", oct_r - sq_a, oct_r - sq_a), ("L", oct_r + sq_a, oct_r - sq_a),
-        ("L", oct_r + sq_a, oct_r + sq_a), ("L", oct_r - sq_a, oct_r + sq_a), ("Z",),
-    ]
+    # Extract real KFGQPC ornamental Rub al-Hizb medallion from 042.qvp when available, else geometric 8-fold star
+    rub_cmds: list[tuple] = []
+    q42_p = ASSETS_DIR / "qvp_external" / "full_pages" / "042.qvp"
+    if q42_p.exists():
+        try:
+            from .qvp_reader import decode_qvp
+            q42 = decode_qvp(q42_p.read_bytes())
+            for dec in q42.decorations:
+                if dec.kind == 3 and dec.path_count > 0:
+                    ps = q42.paths[dec.first_path : dec.first_path + dec.path_count]
+                    for p_it in ps:
+                        rub_cmds.extend(p_it.commands)
+                    break
+        except Exception:
+            rub_cmds = []
+    if rub_cmds:
+        # Normalize real QVP medallion to [0..200] box with clean scale
+        rbb = compute_commands_bbox(rub_cmds)
+        rw = max(1e-3, rbb[2] - rbb[0])
+        rh = max(1e-3, rbb[3] - rbb[1])
+        rs = 200.0 / max(rw, rh)
+        norm_rub: list[tuple] = []
+        for cmd in rub_cmds:
+            if cmd[0] in ("M", "L"):
+                norm_rub.append((cmd[0], (cmd[1] - rbb[0]) * rs, (cmd[2] - rbb[1]) * rs))
+            elif cmd[0] == "Q":
+                norm_rub.append(("Q", (cmd[1] - rbb[0]) * rs, (cmd[2] - rbb[1]) * rs, (cmd[3] - rbb[0]) * rs, (cmd[4] - rbb[1]) * rs))
+            elif cmd[0] == "C":
+                norm_rub.append(("C", (cmd[1] - rbb[0]) * rs, (cmd[2] - rbb[1]) * rs, (cmd[3] - rbb[0]) * rs, (cmd[4] - rbb[1]) * rs, (cmd[5] - rbb[0]) * rs, (cmd[6] - rbb[1]) * rs))
+            else:
+                norm_rub.append(("Z",))
+        rub_cmds = norm_rub
+    else:
+        import math
+        oct_r = 100.0
+        for rot in (0.0, math.pi / 4.0):
+            pts_r = []
+            for k in range(4):
+                ang = rot + k * (math.pi / 2.0) + (math.pi / 4.0)
+                pts_r.append((oct_r + oct_r * 0.92 * math.cos(ang), oct_r + oct_r * 0.92 * math.sin(ang)))
+            rub_cmds.extend([("M", *pts_r[0]), ("L", *pts_r[1]), ("L", *pts_r[2]), ("L", *pts_r[3]), ("Z",)])
     items.append(Qvo2Item("rub_el_hizb_star", 5, compute_commands_bbox(rub_cmds), rub_cmds))
 
-    # Corner arabesque finial (L-bracket filigree curve)
+    # Rich double-filigree arabesque corner rosette & page crown medallion for Mushaf frames
     corner_cmds: list[tuple] = [
-        ("M", 0.0, 0.0), ("L", 160.0, 0.0), ("Q", 110.0, 25.0, 80.0, 25.0),
-        ("L", 25.0, 25.0), ("L", 25.0, 80.0), ("Q", 25.0, 110.0, 0.0, 160.0), ("Z",),
+        ("M", 0.0, 0.0), ("L", 220.0, 0.0), ("Q", 175.0, 22.0, 145.0, 20.0),
+        ("L", 52.0, 20.0), ("Q", 32.0, 20.0, 20.0, 52.0), ("L", 20.0, 145.0),
+        ("Q", 22.0, 175.0, 0.0, 220.0), ("Z",),
+        ("M", 36.0, 36.0), ("Q", 74.0, 36.0, 92.0, 58.0), ("Q", 58.0, 62.0, 58.0, 92.0),
+        ("Q", 36.0, 74.0, 36.0, 36.0), ("Z",),
     ]
     items.append(Qvo2Item("page_corner_finial", 3, compute_commands_bbox(corner_cmds), corner_cmds))
+
+    crown_cmds: list[tuple] = [
+        ("M", 100.0, 10.0), ("Q", 132.0, 28.0, 170.0, 34.0), ("Q", 140.0, 62.0, 150.0, 95.0),
+        ("Q", 118.0, 80.0, 100.0, 110.0), ("Q", 82.0, 80.0, 50.0, 95.0),
+        ("Q", 60.0, 62.0, 30.0, 34.0), ("Q", 68.0, 28.0, 100.0, 10.0), ("Z",),
+    ]
+    items.append(Qvo2Item("page_crown_medallion", 5, compute_commands_bbox(crown_cmds), crown_cmds))
 
     body = ByteWriter()
     body.u32(len(items))

@@ -49,6 +49,11 @@ const CASES: ShotCase[] = [
   { name: "35_v4_matx_search_kursi", query: "mode=mushaf&backend=slug&edition=madani_1441&page=42&layout=FITTED&theme=paper&search=%D8%A7%D9%84%D8%AD%D9%8A%20%D8%A7%D9%84%D9%82%D9%8A%D9%88%D9%85&width=640" },
   { name: "36_v4_hifz_hide_ayah_and_heatmap", query: "mode=mushaf&backend=slug&edition=dk_madina_v2&page=1&layout=FITTED&theme=paper&hideAyah=1&hifzHeatmap=1&width=620" },
   { name: "37_v4_ucamera_gpu_zoom_kfqpc_v4", query: "mode=mushaf&backend=slug&edition=kfqpc_v4&page=3&layout=FITTED&theme=paper&tajweed=1&zoom=1.35&width=620" },
+  { name: "38_v5_adaptive_knuth_plass_sclx", query: "mode=mushaf&backend=slug&edition=dk_madina_v2&page=42&layout=ADAPTIVE&theme=paper&tajweed=1&width=440&scale=1.25" },
+  { name: "39_v5_qvo3_spread_borders_p1", query: "mode=mushaf&backend=slug&edition=madani_1441&page=1&layout=RTL_FACING_SPREAD&theme=paper&tajweed=1&width=980" },
+  { name: "40_v5_tajweed_isolator_qalqalah", query: "mode=mushaf&backend=slug&edition=kfqpc_v4&page=3&layout=FITTED&theme=paper&tajweed=1&isoRule=2&width=620" },
+  { name: "41_v5_mblk5_uthmani_hafs_amoled", query: "mode=mushaf&backend=slug&edition=uthmani_hafs&page=1&layout=FITTED&theme=amoled&tajweed=1&width=620" },
+  { name: "42_v5_study_word_tap_ur_tafsir", query: "mode=mushaf&backend=slug&edition=madani_1441&page=1&layout=FITTED&theme=paper&tajweed=1&wbwLang=ur&tafsir=muyassar_ar&width=620" },
 ];
 
 class CdpClient {
@@ -182,13 +187,25 @@ async function main() {
       }
       await Bun.sleep(80);
 
+      if (c.name === "42_v5_study_word_tap_ur_tafsir") {
+        // Click centered Ayah word on canvas to trigger MMOR + MTRF + Urdu MWBW lookup in inspector
+        const box = await cdp.evalJs("(() => { const r = document.getElementById('midadCanvas').getBoundingClientRect(); return { x: r.left + r.width * 0.52, y: r.top + r.height * 0.48 }; })()");
+        await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", x: box.x, y: box.y, button: "left", clickCount: 1 });
+        await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", x: box.x, y: box.y, button: "left", clickCount: 1 });
+        await Bun.sleep(350);
+        const inspHtml = String(await cdp.evalJs("document.getElementById('wordInspector')?.innerHTML ?? ''"));
+        if (!inspHtml.includes("WBW") && !inspHtml.includes("POS:") && !inspHtml.includes("Tapped empty")) {
+          throw new Error(`Expected interactive inspector response on 42_v5_study_word_tap_ur_tafsir, got: ${inspHtml}`);
+        }
+      }
+
       const rect = await cdp.evalJs(
         "(() => { const r = document.getElementById('midadCanvas').getBoundingClientRect(); return {x: r.left, y: r.top, w: r.width, h: r.height}; })()"
       );
       const tel = await cdp.evalJs("window.__midadTelemetry ?? null");
       telemetryLog[c.name] = tel;
 
-      const fullShot = c.name === "01_mushaf_dk_madina_v2_p1_paper";
+      const fullShot = c.name === "01_mushaf_dk_madina_v2_p1_paper" || c.name === "42_v5_study_word_tap_ur_tafsir";
       const shot = await cdp.call(
         "Page.captureScreenshot",
         fullShot

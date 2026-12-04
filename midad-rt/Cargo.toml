@@ -1,0 +1,19 @@
+[package]
+name = "midad_rt"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-GC MIDAD v5 native runtime (Brotli-11 + MAG5/MBLK5 + Int16 SLG2 Slug packer) for WebAssembly and JVM/Android JNI"
+
+[lib]
+name = "midad_rt"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+brotli-decompressor = "4.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -75,6 +75,8 @@ class MidadJsGlyphTableHandle(internal val table: MidadGlyphTable) {
             MidadSvgExporter.pathToSvgD(a.path)
         }
 
+    fun sameTable(other: MidadJsGlyphTableHandle?): Boolean = other != null && table === other.table
+
     fun cutPieceSvgPath(glyphIdx: Int, letterCount: Int, pieceIdx: Int): String {
         val ck = (MidadGlyphTable.cutKey(glyphIdx, letterCount) shl 8) or (pieceIdx.toLong() and 0xFFL)
         return cutPathCache.getOrPut(ck) {
@@ -225,6 +227,19 @@ class MidadJsJuzArchiveHandle(internal val archive: MidadJuzArchive) {
     fun decodePageMag(pageNo: Int, masterTable: MidadJsGlyphTableHandle?, dictBytes: ByteArray? = null): MidadJsGlyphTableHandle? {
         val pair = archive.pages[pageNo] ?: return null
         val mg = pair.second
+        if (mg.size >= 4 && mg[0] == 'M'.code.toByte() && mg[3] == '5'.code.toByte()) {
+            val sharedBank = masterTable?.table?.atomBank ?: masterTable?.table?.sharedAtomBank
+            val sharedList = masterTable?.table?.let { if (it.atoms.isNotEmpty()) it.atoms else it.sharedAtoms }
+            return MidadJsGlyphTableHandle(
+                MidadPackCodec.decodeMag5(
+                    mg,
+                    sharedAtoms = sharedList,
+                    sharedBank = sharedBank,
+                    localBank = archive.localAtomBank,
+                    eagerReconstruct = false,
+                )
+            )
+        }
         if (mg.size >= 4 && mg[0] == 'M'.code.toByte() && mg[3] == '4'.code.toByte()) {
             val sharedBank = masterTable?.table?.atomBank ?: masterTable?.table?.sharedAtomBank
             val sharedList = masterTable?.table?.let { if (it.atoms.isNotEmpty()) it.atoms else it.sharedAtoms }
@@ -242,6 +257,71 @@ class MidadJsJuzArchiveHandle(internal val archive: MidadJuzArchive) {
         val shared = masterTable?.table?.let { if (it.atoms.isNotEmpty()) it.atoms else it.sharedAtoms }
         return MidadJsGlyphTableHandle(MidadPackCodec.decodeMag2(mg, shared))
     }
+}
+
+@JsExport
+class MidadJsBlockArchiveHandle(internal val block: MidadBlockArchive) {
+    val blockIdx: Int get() = block.blockIdx
+    val editionClass: Int get() = block.editionClass
+    val pageCount: Int get() = block.pages.size
+    val pageNumbers: IntArray = block.pages.keys.sorted().toIntArray()
+    val localAtomCount: Int get() = block.localAtomBank?.count ?: 0
+
+    fun hasPage(pageNo: Int): Boolean = block.pages.containsKey(pageNo)
+
+    fun localRuns(): MidadJsWordRunHandle? = block.localRuns?.let { MidadJsWordRunHandle(it) }
+    fun localGlyphs(): MidadJsGlyphTableHandle? = block.localGlyphTable?.let { MidadJsGlyphTableHandle(it) }
+    fun localSpans(): MidadJsTajweedHandle? = block.localSpans?.let { MidadJsTajweedHandle(it) }
+
+    fun decodePageMap(pageNo: Int, runsHandle: MidadJsWordRunHandle?): MidadJsPageHandle? {
+        val triple = block.pages[pageNo] ?: return null
+        val effRuns = runsHandle?.pack ?: block.localRuns
+        val basePage = MidadPackCodec.decodeMap2(triple.first, effRuns)
+        val qv = triple.third
+        val finalPage = if (qv.isNotEmpty()) {
+            basePage.withQvlLetters(MidadPackCodec.decodeQvl4(qv))
+        } else {
+            basePage
+        }
+        return MidadJsPageHandle(finalPage)
+    }
+
+    fun decodePageMag(pageNo: Int, masterTable: MidadJsGlyphTableHandle?): MidadJsGlyphTableHandle? {
+        if (block.editionClass == 1 && block.localGlyphTable != null) {
+            return MidadJsGlyphTableHandle(block.localGlyphTable)
+        }
+        val triple = block.pages[pageNo] ?: return null
+        val mg = triple.second
+        val sharedBank = masterTable?.table?.atomBank ?: masterTable?.table?.sharedAtomBank
+        val sharedList = masterTable?.table?.let { if (it.atoms.isNotEmpty()) it.atoms else it.sharedAtoms }
+        return MidadJsGlyphTableHandle(
+            MidadPackCodec.decodeMag5(
+                mg,
+                sharedAtoms = sharedList,
+                sharedBank = sharedBank,
+                localBank = block.localAtomBank,
+                eagerReconstruct = false,
+            )
+        )
+    }
+}
+
+@JsExport
+class MidadJsMorphHandle(internal val pack: MidadMorphPack) {
+    val wordCount: Int get() = pack.entries.size
+
+    fun lookupJson(surah: Int, ayah: Int, wordPos: Int): String {
+        val m = pack.word(surah, ayah, wordPos) ?: return ""
+        fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "{\"pos\":\"${esc(m.pos)}\",\"root\":\"${esc(m.root)}\",\"lemma\":\"${esc(m.lemma)}\",\"features\":\"${esc(m.features)}\"}"
+    }
+}
+
+@JsExport
+class MidadJsTafsirHandle(internal val pack: MidadTafsirPack) {
+    val slug: String get() = pack.slug
+    val entryCount: Int get() = pack.entries.size
+    fun lookup(surah: Int, ayah: Int): String = pack.ayah(surah, ayah) ?: ""
 }
 
 @JsExport
@@ -446,6 +526,8 @@ class MidadJsSceneHandle(
         return sb.toString()
     }
 
+    fun primaryTableHandle(): MidadJsGlyphTableHandle = MidadJsGlyphTableHandle(primaryTable)
+
     fun exportSvg(): String = MidadSvgExporter.exportSvg(scene, primaryTable, ornamentsTable, chromePack)
 
     fun exportQuoteCardSvg(surahName: String, ayahRangeLabel: String): String =
@@ -461,6 +543,10 @@ object MidadJsBridge {
 
     fun registerZstdDictDecoder(fn: (ByteArray, ByteArray) -> ByteArray) {
         JsZstdRegistry.dictDecoder = fn
+    }
+
+    fun registerBrotliDecoder(fn: (ByteArray) -> ByteArray) {
+        JsZstdRegistry.brotliDecoder = fn
     }
 
     fun registerScriptTableBytes(scriptCode: String, bytes: ByteArray) {
@@ -482,6 +568,23 @@ object MidadJsBridge {
             MidadPackCodec.decodeMag4(bytes, sharedAtoms = shared, sharedBank = sharedBank, dictBytes = dictBytes)
         )
     }
+
+    fun decodeMag5(bytes: ByteArray, masterTable: MidadJsGlyphTableHandle?): MidadJsGlyphTableHandle {
+        val sharedBank = masterTable?.table?.atomBank ?: masterTable?.table?.sharedAtomBank
+        val shared = masterTable?.table?.let { if (it.atoms.isNotEmpty()) it.atoms else it.sharedAtoms }
+        return MidadJsGlyphTableHandle(
+            MidadPackCodec.decodeMag5(bytes, sharedAtoms = shared, sharedBank = sharedBank)
+        )
+    }
+
+    fun decodeMblk5(bytes: ByteArray): MidadJsBlockArchiveHandle =
+        MidadJsBlockArchiveHandle(MidadPackCodec.decodeMblk5(bytes))
+
+    fun decodeMmor(bytes: ByteArray): MidadJsMorphHandle =
+        MidadJsMorphHandle(MidadPackCodec.decodeMmor(bytes))
+
+    fun decodeMtrf(bytes: ByteArray): MidadJsTafsirHandle =
+        MidadJsTafsirHandle(MidadPackCodec.decodeMtrf(bytes))
 
     fun decodeMatx(bytes: ByteArray): MidadJsSearchHandle =
         MidadJsSearchHandle(MidadPackCodec.decodeMatx(bytes))
@@ -811,6 +914,94 @@ object MidadJsBridge {
             MidadLayoutEngine.layoutMushafPage(pageHandle.page, glyphsHandle.table, tajweedHandle?.pack, opts)
         }
         return MidadJsSceneHandle(scene, glyphsHandle.table, ornaments?.tableHandle?.table, chrome?.pack)
+    }
+
+    fun layoutMushafPageV5(
+        pageHandle: MidadJsPageHandle,
+        leftPageHandle: MidadJsPageHandle?,
+        glyphsHandle: MidadJsGlyphTableHandle,
+        leftGlyphsHandle: MidadJsGlyphTableHandle?,
+        tajweedHandle: MidadJsTajweedHandle?,
+        leftTajweedHandle: MidadJsTajweedHandle?,
+        ornaments: MidadJsOrnamentsHandle?,
+        chrome: MidadJsChromeHandle?,
+        study: MidadJsStudyHandle?,
+        timings: MidadJsTimingsHandle?,
+        layoutMode: String,
+        themeId: String,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        tajweedEnabled: Boolean,
+        accessibleTajweed: Boolean,
+        harakatOpacity: Float,
+        twoToneHarakat: Boolean,
+        hifzMask: String,
+        hideAyahMarkers: Boolean,
+        activeQvlLetterIdx: Int,
+        isolatedTajweedRuleId: Int,
+        activeSurah: Int,
+        activeAyah: Int,
+        activeWordPos: Int,
+        activeAudioMs: Int,
+        activeRootStr: String?,
+        compareRiwayah: String?,
+        adaptiveScale: Float,
+        ruledLines: Boolean,
+        showChromeBorders: Boolean,
+        revealedPackedWords: DoubleArray,
+        mutashabihatKeys: IntArray,
+        searchHighlightWords: DoubleArray,
+        hifzFeedbackWords: DoubleArray,
+        hifzFeedbackCodes: IntArray,
+    ): MidadJsSceneHandle {
+        val base = parseOptions(
+            layoutMode, themeId, viewportWidth, viewportHeight, tajweedEnabled,
+            hifzMask, activeSurah, activeAyah, activeWordPos, adaptiveScale,
+            36f, 1.85f, ruledLines, ornaments, revealedPackedWords, mutashabihatKeys,
+        )
+        val searchSet = HashSet<Long>(searchHighlightWords.size)
+        for (d in searchHighlightWords) searchSet.add(d.toLong())
+        val fbMap = HashMap<Long, Int>(hifzFeedbackWords.size)
+        val nFb = minOf(hifzFeedbackWords.size, hifzFeedbackCodes.size)
+        for (i in 0 until nFb) fbMap[hifzFeedbackWords[i].toLong()] = hifzFeedbackCodes[i]
+
+        val opts = base.copy(
+            accessibleTajweed = accessibleTajweed,
+            harakatOpacity = harakatOpacity,
+            twoToneHarakat = twoToneHarakat,
+            activeAudioMs = if (activeAudioMs >= 0) activeAudioMs else null,
+            activeRootStr = activeRootStr?.takeIf { it.isNotEmpty() },
+            compareRiwayah = compareRiwayah?.takeIf { it.isNotEmpty() },
+            chromePack = chrome?.pack,
+            studyPack = study?.pack,
+            audioTimings = timings?.pack,
+            showChromeBorders = showChromeBorders,
+            hideAyahMarkers = hideAyahMarkers,
+            activeQvlLetterIdx = if (activeQvlLetterIdx >= 0) activeQvlLetterIdx else null,
+            isolatedTajweedRuleId = if (isolatedTajweedRuleId > 0) isolatedTajweedRuleId else null,
+            searchHighlightWords = searchSet,
+            hifzFeedbackByWord = fbMap,
+        )
+        val isSpread = base.layoutMode == MidadLayoutMode.RTL_FACING_SPREAD && leftPageHandle != null
+        val effTable = if (isSpread) {
+            MidadLayoutEngine.mergeGlyphTablesForSpread(glyphsHandle.table, leftGlyphsHandle?.table)
+        } else {
+            glyphsHandle.table
+        }
+        val scene = if (base.layoutMode == MidadLayoutMode.RTL_FACING_SPREAD) {
+            MidadLayoutEngine.layoutBookSpread(
+                rightPage = pageHandle.page,
+                leftPage = leftPageHandle?.page,
+                glyphTable = glyphsHandle.table,
+                tajweed = tajweedHandle?.pack,
+                options = opts,
+                leftGlyphTable = leftGlyphsHandle?.table,
+                leftTajweed = leftTajweedHandle?.pack,
+            )
+        } else {
+            MidadLayoutEngine.layoutMushafPage(pageHandle.page, glyphsHandle.table, tajweedHandle?.pack, opts)
+        }
+        return MidadJsSceneHandle(scene, effTable, ornaments?.tableHandle?.table, chrome?.pack)
     }
 
     fun layoutAyahSurahRangeV2(

@@ -33,13 +33,23 @@ const MIME_MAP: Record<string, string> = {
   ".zdict": "application/octet-stream",
   ".matx": "application/octet-stream",
   ".mwbw": "application/octet-stream",
+  ".mblk": "application/octet-stream",
+  ".mmor": "application/octet-stream",
+  ".mtrf": "application/octet-stream",
+  ".qvo3": "application/octet-stream",
 };
 
 let cachedAppBundle: { js: string; builtAt: number } | null = null;
 
 async function buildAppJs(): Promise<string> {
   const srcPath = resolve(WORKBENCH_ROOT, "src/app.ts");
-  const mtime = statSync(srcPath).mtimeMs;
+  const slugPath = resolve(WORKBENCH_ROOT, "src/slug_renderer.ts");
+  const c2dPath = resolve(WORKBENCH_ROOT, "src/cached_2d_renderer.ts");
+  const mtime = Math.max(
+    statSync(srcPath).mtimeMs,
+    existsSync(slugPath) ? statSync(slugPath).mtimeMs : 0,
+    existsSync(c2dPath) ? statSync(c2dPath).mtimeMs : 0
+  );
   if (cachedAppBundle && cachedAppBundle.builtAt >= mtime) {
     return cachedAppBundle.js;
   }
@@ -121,6 +131,9 @@ const server = Bun.serve({
         resolve(WORKBENCH_ROOT, "node_modules/@bokuweb/zstd-wasm/dist/esm"),
         "zstd.wasm"
       );
+    }
+    if (p === "/midad_rt.wasm") {
+      return serveStaticUnder(PUBLIC_DIR, "midad_rt.wasm");
     }
     if (p.startsWith("/midad-js/")) {
       return serveStaticUnder(MIDAD_JS_DIR, p.slice("/midad-js/".length));

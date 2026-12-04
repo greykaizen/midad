@@ -128,6 +128,54 @@ Directly measured on disk in `/home/kaizen/Work/Khushu/midad/packs/` after `v4_p
 
 ---
 
+## v5 Measured Production Ledger (`MIDAD5`: `MAG5` Split-Stream + `MBLK5` 4-Page Shards + `Brotli-11` + `midad-rt.wasm`)
+
+Directly measured on disk in `/home/kaizen/Work/Khushu/midad/packs/` after `v5_packer.py` sharding across all **15 Mushaf editions**, offline **Study packs**, and **`midad-rt` WASM/native binaries**:
+
+- **Offline Study Sidecars (`study/`):**
+  - `morphology.mmor`: **`480,426 B`** (`77,429` Quranic words: POS, root, lemma, morph flags)
+  - `tafsir_muyassar_ar.mtrf`: **`407,585 B`** (`5,278` refs)
+  - `tafsir_ibn_kathir_en.mtrf`: **`1,930,745 B`** (`1,895` refs)
+  - `wbw_{en,ur,id,bn,tr}.mwbw`: **`419,173 B`** (en), **`317,649 B`** (ur), **`260,816 B`** (id), **`378,831 B`** (bn), **`282,426 B`** (tr)
+  - `search.matx`: **`260,801 B`**; `study.mrm1`: **`648,348 B`**
+- **Ornament & Native Runtime Binaries:**
+  - `chrome.qvo2` (with KFGQPC `042.qvp` Rub medallion, 4-corner finials, Page 1–2 crown): **`306,767 B`** (`117` items)
+  - `midad_rt.wasm`: **`266,511 B`**; `libmidad_rt.so`: **`572,104 B`**
+
+| Edition (`MBLK5` 4-Page Shards) | Blocks | `core_masters_v5` | **`b001.mblk` Cold Shard** *(vs v4 cold)* | **Total v5 Pack** *(w/ spans)* |
+|---|---|---|---|---|
+| `dk_madina_v2` (604p `SCLX`) | `151` | `0 B` | **`160,834 B`** *(was `3.93 MiB`)* | `29.44 MiB` (`28.91 MiB` blocks) |
+| `uthmani_hafs` / `uthmani_hafs_v18` (604p) | `151` | `0 B` | **`46,645 B` / `47,747 B`** *(was `~1.5 MiB`)* | `9.20 / 9.23 MiB` |
+| `indopak_15_nastaleeq` (610p) | `153` | `0 B` | **`38,941 B`** | `7.92 MiB` |
+| `indopak_13_dk` (847p) | `212` | `0 B` | **`40,742 B`** *(was `1.10 MiB`)* | `11.51 MiB` |
+| `indopak_15_dk` (610p) / `16_dk` (548p) | `153 / 137` | `0 B` | **`45,019 B` / `47,009 B`** | `8.85 / 8.58 MiB` |
+| `madinah_{warsh,qaloon,shuba,douri}` (604p) | `151` | `0 B` | **`51,684–65,292 B`** *(was `~1.5–1.7 MiB`)* | `11.10–13.73 MiB` |
+| `dk_old_madina` (604p) | `151` | `0 B` | **`45,361 B`** *(was `1.0 MiB`)* | `9.96 MiB` |
+| `madani_1441` (604p `QVP1`+`QVL4`) | `151` | `207,712 B` | **`124,272 B`** *(p1 payload `332 KB` vs `1.17 MiB`)* | **`25.55 MiB`** *(down from `28.02 MiB` v4, `-8.8%`)* |
+| `kfqpc_v4` (604p `COLR` Tajweed) | `151` | `391,528 B` | **`176,892 B`** *(was `1.77 MiB`)* | **`32.98 MiB`** (`32.27 MiB` geom; down from `38.13 MiB` v4, `-13.5%`) |
+| `kfqpc_v1` (604p PUA Ligatures) | `151` | `225,807 B` | **`190,830 B`** *(p1 payload `417 KB` vs `1.90 MiB`)* | **`45.69 MiB`** *(down from `51.69 MiB` v4, `-11.6%`)* |
+
+*Note on Class B self-contained `MBLK5` totals vs v3 whole-pack size:* Sharding every `4` pages of Class B packs (`dk_madina_v2`, `uthmani_hafs_v18`, etc.) into independent self-contained `.mblk` blocks intentionally duplicates per-block shared local `runs`/`glyphs` across 151 blocks (`~7.9–29.4 MiB` total vs `2.3–4.7 MiB` monolithic v3) in exchange for **`14–56 ms` instant cold-boot streaming** (`39–161 KB` Page 1 fetch vs loading `1.5–3.9 MiB` upfront) and zero-stall on-demand page paging on mobile.
+
+### v5 Chromium Telemetry (`benchmarks.json`, `MBLK5` + `midad-rt.wasm` + `WebGL2 Slug v5`)
+
+| Surface | Backend | Cold Decode (v4 → **v5**) | Layout / Paint | 60f Median / p99 | Heap (Session) |
+|---|---|---|---|---|---|
+| `dk_madina_v2` p1 | `Cached2D v3 (Build)` | `863.9 ms` *(v4)* → **`56.1 ms`** (`15.4×`) | `12.8 / 29.3 ms` | — | `22.6 MB` |
+| `dk_madina_v2` p42 | `Cached2D v3 (Build)` | `~625 ms` → **`59.5 ms`** | `7.9 / 66.3 ms` | **`1.9 / 5.9 ms`** | `44.2 MB` |
+| `dk_madina_v2` Adaptive (`38_v5`) | `WebGL2 Slug v5` (`1,582` atoms) | `701.4 ms` → **`42.9 ms`** (`16.3×`) | `9.1 / 175.3 ms` | — | `84.8 MB` |
+| `uthmani_hafs_v18` p42 / Amoled p1 | `Cached2D` / `WebGL2 Slug v5` | `483.3 ms` → **`32.7 ms` / `15.9 ms`** | `3.5–9.9 / 43.6–54.8 ms` | — | `108.4 / 126.7 MB` |
+| `indopak_13_dk` (847p) / `kfgqpc_warsh` p1 | `Cached2D v3 (Build)` | **`14.1 ms` / `13.9 ms`** | `3.1–5.0 / 16.1–29.7 ms` | — | — |
+| `madani_1441` p1 (`QVP1`+`QVL4`) | `WebGL2 Slug v5` (`288` atoms) | `118.4 ms` → **`49.0 ms`** (`Cached2D`: **`39.2 ms`**) | `2.5 / 42.8 ms` | — | `40.2 MB` |
+| `madani_1441` p1+p2 Spread (`39_v5`) | `WebGL2 Slug v5` (`675` atoms) | **`37.4 ms`** *(spread merged tables)* | `4.7 / 62.6 ms` | — | `58.4 MB` |
+| `madani_1441` p42 | `WebGL2 Slug v5` (`1,110` atoms) | `117.4 ms` → **`44.1 ms`** | `5.7 / 63.5 ms` | **`2.1 / 5.1 ms`** | — |
+| `kfqpc_v1` p1 | `WebGL2 Slug v5` (`281` atoms) | `150.6 ms` → **`55.2 ms`** | `2.7 / 43.0 ms` | — | `51.3 MB` |
+| `kfqpc_v4` p3 (`COLR` Tajweed) | `WebGL2 Slug v5` (`1,174` atoms) | `243.5 ms` → **`145.1 ms`** | `4.2 / 83.0 ms` | **`1.6 / 5.3 ms`** | — |
+| `kfqpc_v4` p3 `uCamera` Zoom | Unified WebGL2 Uniform | — | — | **`0.0 / 0.1 ms`** | — |
+| Cached Tap Word Study (`42_v5`) | `WebGL2 Slug v5` (`288` atoms) | **`4.8 ms`** | `3.3 / 2.1 ms` | — | — |
+
+---
+
 ## Architecture & Benchmark Positioning vs External Engines
 
 | Engine / Family | Rendering Pipeline | Pack / Font Footprint | Cold Page-1 Latency | Key Advantages & Tradeoffs |

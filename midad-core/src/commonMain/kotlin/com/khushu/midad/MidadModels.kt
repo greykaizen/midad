@@ -495,3 +495,35 @@ class MidadSlugBuffer(
     val curveFloats: FloatArray, // 6 floats per curve: p0x, p0y, p1x, p1y, p2x, p2y
     val bandRefs: IntArray,
 )
+
+class MidadBlockArchive(
+    val blockIdx: Int,
+    val editionClass: Int, // 0 = Class A/C, 1 = Class B self-contained
+    val localAtomBank: MidadAtomBank?,
+    val localGlyphTable: MidadGlyphTable?,
+    val localRuns: MidadWordRunPack?,
+    val localSpans: MidadTajweedPack?,
+    /** Map from 1-based page number to `(mapBytes, magBytes, qvl4Bytes)`. */
+    val pages: Map<Int, Triple<ByteArray, ByteArray, ByteArray>>,
+)
+
+data class MidadMorphEntry(
+    val pos: String,
+    val root: String,
+    val lemma: String,
+    val features: String,
+)
+
+class MidadMorphPack(
+    val entries: Map<Long, MidadMorphEntry>,
+) {
+    fun word(surah: Int, ayah: Int, wordPos: Int): MidadMorphEntry? =
+        entries[WordKeyPacked.of(surah, ayah, wordPos).packed]
+}
+
+class MidadTafsirPack(
+    val slug: String,
+    val entries: Map<Int, String>,
+) {
+    fun ayah(surah: Int, ayah: Int): String? = entries[surah * 1000 + ayah]
+}

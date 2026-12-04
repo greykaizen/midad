@@ -153,8 +153,8 @@
 <body>
   <aside>
     <div class="brand">
-      <h1>MIDAD v3 مِداد</h1>
-      <span>Zero-GC + JBIG2 Slug</span>
+      <h1>MIDAD v5 مِداد</h1>
+      <span>MBLK5 + Rust WASM/JNI</span>
     </div>
 
     <div class="group">
@@ -316,8 +316,36 @@
     </div>
 
     <div class="group">
-      <label>Tajweed Rules</label>
+      <label>Tajweed Rules &amp; Rule Isolator</label>
+      <select id="isoRuleSelect" style="margin-bottom:4px">
+        <option value="0">All Tajweed Rules</option>
+        <option value="1">Isolate: Ghunnah</option>
+        <option value="2">Isolate: Qalqalah</option>
+        <option value="6">Isolate: Ikhfa</option>
+        <option value="7">Isolate: Madd (2-5)</option>
+        <option value="8">Isolate: Madd Lazim</option>
+      </select>
       <div class="legend" id="tajweedLegend"></div>
+    </div>
+
+    <div class="row">
+      <div class="group">
+        <label>WBW Language</label>
+        <select id="wbwLangSelect">
+          <option value="en">English</option>
+          <option value="ur">Urdu (اردو)</option>
+          <option value="id">Indonesian</option>
+          <option value="bn">Bengali</option>
+          <option value="tr">Turkish</option>
+        </select>
+      </div>
+      <div class="group">
+        <label>Offline Tafsir</label>
+        <select id="tafsirSelect">
+          <option value="muyassar_ar">Muyassar (AR)</option>
+          <option value="ibn_kathir_en">Ibn Kathir (EN)</option>
+        </select>
+      </div>
     </div>
   </aside>
 
