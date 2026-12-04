@@ -1,0 +1,31 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "dk_madina_v2",
+  "displayName": "Digital Khatt V2 (Madani Calligraphic)",
+  "tradition": "uthmani",
+  "scriptCode": "uthmani_unicode",
+  "scriptName": "Uthmani (Standard Unicode)",
+  "licenseId": "OFL-1.1",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.0,
+  "lineHeightMultiplier": 1.8,
+  "supportsTajweed": true,
+  "unitsPerEm": 1000.0,
+  "ascender": 1500.0,
+  "descender": -700.0,
+  "uniqueWordCount": 21495,
+  "uniqueGlyphCount": 629,
+  "atomCount": 812,
+  "sclxMorphCount": 279,
+  "cutLigatureCount": 0,
+  "tajweedGroupCount": 49688,
+  "textSha256": "cf736a07d0df89d3ec62f09698d356121e6ba7e7458814bbfa427f883ef82cfc",
+  "sizes": {
+    "glyphsBytes": 215844,
+    "runsBytes": 504396,
+    "spansBytes": 557136,
+    "slugBytes": 485218
+  }
+}

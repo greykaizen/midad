@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "indopak_nastaleeq",
+  "displayName": "IndoPak Nastaleeq (Waqf Lazim v4.2.1)",
+  "tradition": "indopak",
+  "scriptCode": "indopak_qul",
+  "scriptName": "IndoPak Nastaleeq (QUL)",
+  "licenseId": "QUL-Community",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.12,
+  "lineHeightMultiplier": 2.15,
+  "supportsTajweed": true,
+  "unitsPerEm": 2048.0,
+  "ascender": 2700.0,
+  "descender": -1475.0,
+  "uniqueWordCount": 25439,
+  "uniqueGlyphCount": 278,
+  "atomCount": 342,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 90,
+  "tajweedGroupCount": 49688,
+  "textSha256": "bfa7de9d963f6b8741674d6afe81345f74cbc2380da1d08fc9030ca9e0a1efbb",
+  "sizes": {
+    "glyphsBytes": 50209,
+    "runsBytes": 534704,
+    "spansBytes": 557126
+  }
+}

@@ -1,0 +1,153 @@
+{
+  "roots": 1651,
+  "wordRoots": 50268,
+  "mutashabihatPhrases": 814,
+  "riwayahDiffs": 53810,
+  "mrm1Bytes": 648348,
+  "timings": [
+    {
+      "reciter": "abdul_basit",
+      "displayName": "Abdul Basit 'Abd us-Samad (Mujawwad)",
+      "verseCount": 6236,
+      "bytes": 383666
+    },
+    {
+      "reciter": "al_afasy",
+      "displayName": "Mishari Rashid al-Afasy",
+      "verseCount": 6236,
+      "bytes": 389600
+    },
+    {
+      "reciter": "al_ajmi",
+      "displayName": "Ahmad bin Ali Al-Ajmi",
+      "verseCount": 6236,
+      "bytes": 393739
+    },
+    {
+      "reciter": "al_ghamdi",
+      "displayName": "Saad Al-Ghamdi",
+      "verseCount": 6236,
+      "bytes": 394291
+    },
+    {
+      "reciter": "al_husary",
+      "displayName": "Mahmoud Khalil Al-Husary",
+      "verseCount": 6236,
+      "bytes": 383273
+    },
+    {
+      "reciter": "al_husary_muallim",
+      "displayName": "Mahmoud Khalil Al-Husary (Muallim)",
+      "verseCount": 6236,
+      "bytes": 393230
+    },
+    {
+      "reciter": "al_minshawi",
+      "displayName": "Muhammad Siddiq Al-Minshawi (Murattal)",
+      "verseCount": 6236,
+      "bytes": 383699
+    },
+    {
+      "reciter": "al_shatri",
+      "displayName": "Abu Bakr al-Shatri",
+      "verseCount": 6233,
+      "bytes": 404132
+    },
+    {
+      "reciter": "al_tunaiji",
+      "displayName": "Khalifa Al Tunaiji",
+      "verseCount": 6236,
+      "bytes": 378663
+    },
+    {
+      "reciter": "ar_rifai",
+      "displayName": "Hani ar-Rifai",
+      "verseCount": 6235,
+      "bytes": 381356
+    },
+    {
+      "reciter": "as_shuraym",
+      "displayName": "Saud Al-Shuraim",
+      "verseCount": 6235,
+      "bytes": 375902
+    },
+    {
+      "reciter": "as_sudais",
+      "displayName": "Abdur-Rahman as-Sudais",
+      "verseCount": 6236,
+      "bytes": 381753
+    }
+  ],
+  "morphologyMmor": {
+    "path": "study/morphology.mmor",
+    "rows": 77429,
+    "uniqueStrings": 25819,
+    "rawBytes": 2368495,
+    "compressedBytes": 480426
+  },
+  "tafsirs": {
+    "muyassar_ar": {
+      "path": "study/tafsir_muyassar_ar.mtrf",
+      "slug": "muyassar_ar",
+      "texts": 5278,
+      "rows": 5278,
+      "rawBytes": 2047516,
+      "compressedBytes": 407585
+    },
+    "ibn_kathir_en": {
+      "path": "study/tafsir_ibn_kathir_en.mtrf",
+      "slug": "ibn_kathir_en",
+      "texts": 1895,
+      "rows": 1895,
+      "rawBytes": 10469633,
+      "compressedBytes": 1930745
+    }
+  },
+  "wbwLanguages": {
+    "en": {
+      "path": "study/wbw_en.mwbw",
+      "lang": "en",
+      "ayahs": 6236,
+      "words": 83665,
+      "uniqueGlosses": 23956,
+      "uniqueTranslits": 17609,
+      "bytes": 419173
+    },
+    "ur": {
+      "path": "study/wbw_ur.mwbw",
+      "lang": "ur",
+      "ayahs": 6236,
+      "words": 83665,
+      "uniqueGlosses": 26856,
+      "uniqueTranslits": 1,
+      "bytes": 317649
+    },
+    "id": {
+      "path": "study/wbw_id.mwbw",
+      "lang": "id",
+      "ayahs": 6236,
+      "words": 83664,
+      "uniqueGlosses": 20875,
+      "uniqueTranslits": 1,
+      "bytes": 260816
+    },
+    "bn": {
+      "path": "study/wbw_bn.mwbw",
+      "lang": "bn",
+      "ayahs": 6236,
+      "words": 83664,
+      "uniqueGlosses": 32396,
+      "uniqueTranslits": 1,
+      "bytes": 378831
+    },
+    "tr": {
+      "path": "study/wbw_tr.mwbw",
+      "lang": "tr",
+      "ayahs": 6236,
+      "words": 70539,
+      "uniqueGlosses": 26899,
+      "uniqueTranslits": 1,
+      "bytes": 282426
+    }
+  }
+}

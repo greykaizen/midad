@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "dk_indopak",
+  "displayName": "Digital Khatt IndoPak (13/15/16-line)",
+  "tradition": "indopak",
+  "scriptCode": "dk_indopak",
+  "scriptName": "Digital Khatt Indopak",
+  "licenseId": "OFL-1.1",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.08,
+  "lineHeightMultiplier": 1.95,
+  "supportsTajweed": true,
+  "unitsPerEm": 1000.0,
+  "ascender": 1500.0,
+  "descender": -700.0,
+  "uniqueWordCount": 22526,
+  "uniqueGlyphCount": 573,
+  "atomCount": 838,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 0,
+  "tajweedGroupCount": 49625,
+  "textSha256": "4d3ba6fbfd074378614cb9714dcec4c7841d502585be878a3036f206964125ca",
+  "sizes": {
+    "glyphsBytes": 76967,
+    "runsBytes": 493521,
+    "spansBytes": 556996
+  }
+}

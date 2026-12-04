@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "scheherazade_clean",
+  "displayName": "Scheherazade New (Clear Naskh)",
+  "tradition": "clean",
+  "scriptCode": "imlaei_clean",
+  "scriptName": "Imlaei Simple (Clean)",
+  "licenseId": "OFL-1.1",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.0,
+  "lineHeightMultiplier": 1.8,
+  "supportsTajweed": false,
+  "unitsPerEm": 2048.0,
+  "ascender": 2750.0,
+  "descender": -1427.0,
+  "uniqueWordCount": 15167,
+  "uniqueGlyphCount": 137,
+  "atomCount": 107,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 2,
+  "tajweedGroupCount": 0,
+  "textSha256": "1c535d22c046f2672d11b20e77f45029421f6de16433d1c34511014e61d72cc6",
+  "sizes": {
+    "glyphsBytes": 17812,
+    "runsBytes": 213250,
+    "spansBytes": 88
+  }
+}

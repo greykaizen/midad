@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "noto_naskh_clean",
+  "displayName": "Noto Naskh Arabic (Variable / Clean)",
+  "tradition": "clean",
+  "scriptCode": "imlaei_clean",
+  "scriptName": "Imlaei Simple (Clean)",
+  "licenseId": "OFL-1.1",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 0.95,
+  "lineHeightMultiplier": 1.75,
+  "supportsTajweed": false,
+  "unitsPerEm": 1000.0,
+  "ascender": 1069.0,
+  "descender": -634.0,
+  "uniqueWordCount": 15167,
+  "uniqueGlyphCount": 88,
+  "atomCount": 88,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 0,
+  "tajweedGroupCount": 0,
+  "textSha256": "1c535d22c046f2672d11b20e77f45029421f6de16433d1c34511014e61d72cc6",
+  "sizes": {
+    "glyphsBytes": 10606,
+    "runsBytes": 207276,
+    "spansBytes": 88
+  }
+}

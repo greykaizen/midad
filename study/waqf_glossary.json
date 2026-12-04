@@ -1,0 +1,51 @@
+[
+  {
+    "code": 1,
+    "key": "lazim",
+    "symbol": "مـ",
+    "name": "Waqf Lazim (Compulsory Stop)",
+    "rule": "Stopping is mandatory to preserve intended meaning."
+  },
+  {
+    "code": 2,
+    "key": "mamnu",
+    "symbol": "لا",
+    "name": "La Waqf (Prohibited Stop)",
+    "rule": "Do not stop here because the grammatical clause continues."
+  },
+  {
+    "code": 3,
+    "key": "jaiz",
+    "symbol": "ج",
+    "name": "Waqf Jaiz (Permissible)",
+    "rule": "Stopping or continuing are equally permissible."
+  },
+  {
+    "code": 4,
+    "key": "wasl_awla",
+    "symbol": "صلے",
+    "name": "Al-Wasl Awla (Continuation Preferred)",
+    "rule": "Continuing recitation is preferred, though pausing for breath is allowed."
+  },
+  {
+    "code": 5,
+    "key": "waqf_awla",
+    "symbol": "قلے",
+    "name": "Al-Waqf Awla (Stop Preferred)",
+    "rule": "Stopping here is preferred over continuing."
+  },
+  {
+    "code": 6,
+    "key": "muanaqah",
+    "symbol": "ۛ",
+    "name": "Waqf Mu'anaqah (Embracing Stop)",
+    "rule": "Pause at one of the paired three-dot marks, not both."
+  },
+  {
+    "code": 7,
+    "key": "saktah",
+    "symbol": "س",
+    "name": "Saktah (Silent Pause)",
+    "rule": "Brief 1–2 beat pause without taking a breath."
+  }
+]

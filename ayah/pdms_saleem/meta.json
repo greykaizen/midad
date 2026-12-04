@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "pdms_saleem",
+  "displayName": "PDMS Saleem Quran Font (Classic IndoPak)",
+  "tradition": "indopak",
+  "scriptCode": "indopak_qul",
+  "scriptName": "IndoPak Nastaleeq (QUL)",
+  "licenseId": "Freeware-PDMS",
+  "riwayah": "hafs",
+  "redistributable": false,
+  "scaleMultiplier": 1.08,
+  "lineHeightMultiplier": 1.95,
+  "supportsTajweed": true,
+  "unitsPerEm": 1000.0,
+  "ascender": 1238.0,
+  "descender": -500.0,
+  "uniqueWordCount": 25439,
+  "uniqueGlyphCount": 302,
+  "atomCount": 332,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 122,
+  "tajweedGroupCount": 49688,
+  "textSha256": "bfa7de9d963f6b8741674d6afe81345f74cbc2380da1d08fc9030ca9e0a1efbb",
+  "sizes": {
+    "glyphsBytes": 48902,
+    "runsBytes": 472057,
+    "spansBytes": 557126
+  }
+}

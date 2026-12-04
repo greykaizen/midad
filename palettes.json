@@ -1,0 +1,68 @@
+{
+  "themes": {
+    "WARM_PAPER": {
+      "bg": "#F9F2E5",
+      "ink": "#23180E",
+      "harakat": "#804728",
+      "chrome": "#9A6A17",
+      "isDark": false,
+      "contrast": 15.61
+    },
+    "CRISP_WHITE": {
+      "bg": "#FFFFFF",
+      "ink": "#0F1216",
+      "harakat": "#1B5274",
+      "chrome": "#187C49",
+      "isDark": false,
+      "contrast": 18.78
+    },
+    "SEPIA_AGED": {
+      "bg": "#EFDDC1",
+      "ink": "#2F1908",
+      "harakat": "#7D2C1E",
+      "chrome": "#875806",
+      "isDark": false,
+      "contrast": 12.49
+    },
+    "AMOLED_DARK": {
+      "bg": "#000000",
+      "ink": "#E9E6DF",
+      "harakat": "#D2AA6A",
+      "chrome": "#E1AF4A",
+      "isDark": true,
+      "contrast": 16.85
+    },
+    "EMERALD_NIGHT": {
+      "bg": "#03170E",
+      "ink": "#DEE8DC",
+      "harakat": "#79C990",
+      "chrome": "#DCB652",
+      "isDark": true,
+      "contrast": 14.73
+    }
+  },
+  "tajweedLight": {
+    "1": "#00832E",
+    "2": "#005DBD",
+    "3": "#C44C00",
+    "4": "#AB247E",
+    "5": "#B71824",
+    "6": "#927000",
+    "7": "#007E80",
+    "8": "#6B30AF",
+    "9": "#69737D",
+    "10": "#7D8792"
+  },
+  "tajweedDark": {
+    "1": "#61CB7C",
+    "2": "#5BB1FE",
+    "3": "#FF964B",
+    "4": "#F77DC6",
+    "5": "#FF756F",
+    "6": "#E3C23B",
+    "7": "#14CEC9",
+    "8": "#BF92FF",
+    "9": "#8F9AA4",
+    "10": "#727C86"
+  }
+}

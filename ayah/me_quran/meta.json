@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "me_quran",
+  "displayName": "Me Quran (Traditional Rounded Naskh)",
+  "tradition": "uthmani",
+  "scriptCode": "uthmani",
+  "scriptName": "Uthmani",
+  "licenseId": "Freeware-NonCommercial",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.0,
+  "lineHeightMultiplier": 1.85,
+  "supportsTajweed": true,
+  "unitsPerEm": 2048.0,
+  "ascender": 3080.0,
+  "descender": -1550.0,
+  "uniqueWordCount": 21497,
+  "uniqueGlyphCount": 177,
+  "atomCount": 152,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 0,
+  "tajweedGroupCount": 49688,
+  "textSha256": "1fc9637164d25fb798877767caf393bca4aebf0e38df172049d4cc4efe276381",
+  "sizes": {
+    "glyphsBytes": 15923,
+    "runsBytes": 390685,
+    "spansBytes": 557128
+  }
+}

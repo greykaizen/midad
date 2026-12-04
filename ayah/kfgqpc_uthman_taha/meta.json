@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "kfgqpc_uthman_taha",
+  "displayName": "KFGQPC Uthman Taha Naskh (Classic Saudi Print)",
+  "tradition": "clean",
+  "scriptCode": "imlaei_clean",
+  "scriptName": "Imlaei Simple (Clean)",
+  "licenseId": "LicenseRef-KFGQPC",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.02,
+  "lineHeightMultiplier": 1.8,
+  "supportsTajweed": false,
+  "unitsPerEm": 2048.0,
+  "ascender": 2300.0,
+  "descender": -1150.0,
+  "uniqueWordCount": 15167,
+  "uniqueGlyphCount": 327,
+  "atomCount": 212,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 162,
+  "tajweedGroupCount": 0,
+  "textSha256": "1c535d22c046f2672d11b20e77f45029421f6de16433d1c34511014e61d72cc6",
+  "sizes": {
+    "glyphsBytes": 68711,
+    "runsBytes": 226105,
+    "spansBytes": 88
+  }
+}

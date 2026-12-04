@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "lpmq_indonesia",
+  "displayName": "LPMQ Isep Misbah (Mushaf Standar Indonesia)",
+  "tradition": "indopak",
+  "scriptCode": "uthmani",
+  "scriptName": "Uthmani",
+  "licenseId": "OFL-LPMQ",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.02,
+  "lineHeightMultiplier": 1.9,
+  "supportsTajweed": true,
+  "unitsPerEm": 2048.0,
+  "ascender": 2300.0,
+  "descender": -1150.0,
+  "uniqueWordCount": 21497,
+  "uniqueGlyphCount": 628,
+  "atomCount": 388,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 29,
+  "tajweedGroupCount": 49688,
+  "textSha256": "1fc9637164d25fb798877767caf393bca4aebf0e38df172049d4cc4efe276381",
+  "sizes": {
+    "glyphsBytes": 53511,
+    "runsBytes": 398376,
+    "spansBytes": 557128
+  }
+}

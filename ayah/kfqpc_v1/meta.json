@@ -1,0 +1,26 @@
+{
+  "format": "MIDAD1",
+  "kind": "ayah",
+  "fontId": "kfqpc_v1",
+  "displayName": "King Fahd Complex V1 (1405H Classic Madani)",
+  "tradition": "uthmani",
+  "scriptCode": "uthmani",
+  "sharedGlyphsMushaf": "kfqpc_v1",
+  "pagedGlyphs": true,
+  "unitsPerEm": 2048.0,
+  "ascender": 2541.0,
+  "descender": -1378.0,
+  "ayahCount": 6236,
+  "uniqueWordCount": 83665,
+  "uniqueGlyphCount": 88205,
+  "cutLigatureCount": 0,
+  "supportsTajweed": false,
+  "scaleMultiplier": 1.0,
+  "lineHeightMultiplier": 1.76,
+  "textSha256": "1fc9637164d25fb798877767caf393bca4aebf0e38df172049d4cc4efe276381",
+  "sizes": {
+    "glyphsBytes": 0,
+    "runsBytes": 0,
+    "spansBytes": 0
+  }
+}

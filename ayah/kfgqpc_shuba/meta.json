@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "kfgqpc_shuba",
+  "displayName": "KFGQPC Shu'bah 'an 'Asim",
+  "tradition": "riwayah",
+  "scriptCode": "shouba_kfgqpc",
+  "scriptName": "Shu'bah 'an 'Asim (KFGQPC)",
+  "licenseId": "LicenseRef-KFGQPC",
+  "riwayah": "shouba",
+  "redistributable": false,
+  "scaleMultiplier": 1.04,
+  "lineHeightMultiplier": 1.82,
+  "supportsTajweed": false,
+  "unitsPerEm": 2048.0,
+  "ascender": 2400.0,
+  "descender": -1200.0,
+  "uniqueWordCount": 21398,
+  "uniqueGlyphCount": 751,
+  "atomCount": 564,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 203,
+  "tajweedGroupCount": 0,
+  "textSha256": "716bd700da883da5058925a634420ebbf3e8406b0fe94dd0babffdcfe0c6219a",
+  "sizes": {
+    "glyphsBytes": 135778,
+    "runsBytes": 412550,
+    "spansBytes": 89
+  }
+}

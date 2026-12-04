@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "kfgqpc_warsh",
+  "displayName": "KFGQPC Warsh 'an Nafi' (1440H Madinah)",
+  "tradition": "riwayah",
+  "scriptCode": "warsh_kfgqpc",
+  "scriptName": "Warsh 'an Nafi' (KFGQPC)",
+  "licenseId": "LicenseRef-KFGQPC",
+  "riwayah": "warsh",
+  "redistributable": false,
+  "scaleMultiplier": 1.04,
+  "lineHeightMultiplier": 1.82,
+  "supportsTajweed": false,
+  "unitsPerEm": 2048.0,
+  "ascender": 2375.0,
+  "descender": -1175.0,
+  "uniqueWordCount": 22929,
+  "uniqueGlyphCount": 742,
+  "atomCount": 504,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 143,
+  "tajweedGroupCount": 0,
+  "textSha256": "63bb03d56741d8274e2c60d3a2a6a0baca3141a92dc86a190e30cc1105960764",
+  "sizes": {
+    "glyphsBytes": 98710,
+    "runsBytes": 437802,
+    "spansBytes": 88
+  }
+}

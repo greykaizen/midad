@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "kfgqpc_qaloon",
+  "displayName": "KFGQPC Qaloon 'an Nafi'",
+  "tradition": "riwayah",
+  "scriptCode": "qaloon_kfgqpc",
+  "scriptName": "Qaloon 'an Nafi' (KFGQPC)",
+  "licenseId": "LicenseRef-KFGQPC",
+  "riwayah": "qaloon",
+  "redistributable": false,
+  "scaleMultiplier": 1.04,
+  "lineHeightMultiplier": 1.82,
+  "supportsTajweed": false,
+  "unitsPerEm": 2048.0,
+  "ascender": 2350.0,
+  "descender": -1175.0,
+  "uniqueWordCount": 21835,
+  "uniqueGlyphCount": 739,
+  "atomCount": 528,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 142,
+  "tajweedGroupCount": 0,
+  "textSha256": "3ccee7b0b12660e90f3ee494817fc883e2f8da6811516aff5bd0ce02755b7c98",
+  "sizes": {
+    "glyphsBytes": 101091,
+    "runsBytes": 415664,
+    "spansBytes": 89
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "noto_nastaliq_clean",
+  "displayName": "Noto Nastaliq (Sweeping Lahori Calligraphy)",
+  "tradition": "indopak",
+  "scriptCode": "imlaei_clean",
+  "scriptName": "Imlaei Simple (Clean)",
+  "licenseId": "OFL-1.1",
+  "riwayah": "hafs",
+  "redistributable": true,
+  "scaleMultiplier": 1.15,
+  "lineHeightMultiplier": 2.25,
+  "supportsTajweed": false,
+  "unitsPerEm": 1000.0,
+  "ascender": 1904.0,
+  "descender": -596.0,
+  "uniqueWordCount": 15167,
+  "uniqueGlyphCount": 383,
+  "atomCount": 368,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 0,
+  "tajweedGroupCount": 0,
+  "textSha256": "1c535d22c046f2672d11b20e77f45029421f6de16433d1c34511014e61d72cc6",
+  "sizes": {
+    "glyphsBytes": 43373,
+    "runsBytes": 297086,
+    "spansBytes": 88
+  }
+}

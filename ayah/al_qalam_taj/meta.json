@@ -1,0 +1,30 @@
+{
+  "format": "MIDAD3",
+  "kind": "ayah",
+  "fontId": "al_qalam_taj",
+  "displayName": "Al-Qalam Quran Majeed 2 (Pakistani Bold)",
+  "tradition": "indopak",
+  "scriptCode": "indopak_qul",
+  "scriptName": "IndoPak Nastaleeq (QUL)",
+  "licenseId": "Freeware-AlQalam",
+  "riwayah": "hafs",
+  "redistributable": false,
+  "scaleMultiplier": 1.12,
+  "lineHeightMultiplier": 2.05,
+  "supportsTajweed": true,
+  "unitsPerEm": 2048.0,
+  "ascender": 2536.0,
+  "descender": -1025.0,
+  "uniqueWordCount": 25439,
+  "uniqueGlyphCount": 261,
+  "atomCount": 265,
+  "sclxMorphCount": 0,
+  "cutLigatureCount": 91,
+  "tajweedGroupCount": 49688,
+  "textSha256": "bfa7de9d963f6b8741674d6afe81345f74cbc2380da1d08fc9030ca9e0a1efbb",
+  "sizes": {
+    "glyphsBytes": 45029,
+    "runsBytes": 516831,
+    "spansBytes": 557126
+  }
+}
