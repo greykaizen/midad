@@ -527,3 +527,30 @@ class MidadTafsirPack(
 ) {
     fun ayah(surah: Int, ayah: Int): String? = entries[surah * 1000 + ayah]
 }
+
+/** Single standalone calligraphy or Mushaf preview specimen inside `specimens.mspec` (`MSPC`). */
+data class MidadSpecimenEntry(
+    val kind: Int, // 0 = Ayah font (1:5), 1 = Mushaf (Page 3, top lines)
+    val id: String,
+    val scriptCode: String,
+    val page: MidadPage,
+    val glyphTable: MidadGlyphTable,
+)
+
+/** Feather-light universal bundle of all font and Mushaf previews (`specimens.mspec`). */
+class MidadSpecimensPack(
+    val version: Int,
+    val entries: List<MidadSpecimenEntry>,
+    val tajweedByScript: Map<String, MidadTajweedPack>,
+) {
+    private val ayahById: Map<String, MidadSpecimenEntry> =
+        entries.filter { it.kind == 0 }.associateBy { it.id }
+    private val mushafById: Map<String, MidadSpecimenEntry> =
+        entries.filter { it.kind == 1 }.associateBy { it.id }
+
+    fun ayah(fontId: String): MidadSpecimenEntry? = ayahById[fontId]
+
+    fun mushaf(editionId: String): MidadSpecimenEntry? = mushafById[editionId]
+
+    fun tajweed(scriptCode: String): MidadTajweedPack? = tajweedByScript[scriptCode]
+}

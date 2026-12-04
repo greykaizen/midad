@@ -1,5 +1,6 @@
 # Gradle / Kotlin / JVM
 .gradle/
+.kotlin/
 build/
 **/build/
 local.properties

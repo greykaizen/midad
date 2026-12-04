@@ -127,4 +127,36 @@ class MidadV5EngineTest {
         }
         assertTrue(nonEmptyLeft > 50, "Expected >50 non-empty left glyphs, got $nonEmptyLeft")
     }
+
+    @Test
+    fun decodesUniversalSpecimensPackAndLayoutsAll39Styles() {
+        val mspec = packsRoot().resolve("ornaments/specimens.mspec")
+        assertTrue(mspec.isFile, "Missing ornaments/specimens.mspec")
+        val pack = MidadPackCodec.decodeSpecimens(mspec.readBytes())
+        assertEquals(39, pack.entries.size)
+        val ayahCount = pack.entries.count { it.kind == 0 }
+        val mushafCount = pack.entries.count { it.kind == 1 }
+        assertEquals(24, ayahCount)
+        assertEquals(15, mushafCount)
+
+        for (entry in pack.entries) {
+            val scene = MidadLayoutEngine.layoutMushafPage(
+                page = entry.page,
+                glyphTable = entry.glyphTable,
+                tajweed = pack.tajweed(entry.scriptCode),
+                options = MidadLayoutEngine.RenderOptions(
+                    layoutMode = MidadLayoutMode.FITTED,
+                    theme = MidadThemePreset.WARM_PAPER,
+                    viewportWidth = 340f,
+                    viewportHeight = if (entry.kind == 0) 64f else 132f,
+                    paddingHorizontal = 10f,
+                    paddingVertical = 6f,
+                    tajweedEnabled = true,
+                    showChromeBorders = false,
+                ),
+            )
+            assertTrue(scene.glyphs.isNotEmpty(), "Specimen ${entry.id} produced empty scene")
+            assertTrue(scene.width > 0f && scene.height > 0f, "Specimen ${entry.id} invalid bounds")
+        }
+    }
 }

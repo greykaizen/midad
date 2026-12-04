@@ -2738,4 +2738,41 @@ object MidadPackCodec {
         }
         return MidadTafsirPack(slug, entries)
     }
+
+    /** Decode feather-light `specimens.mspec` (`MSPC` v1) universal font + Mushaf specimen bundle. */
+    fun decodeSpecimens(bytes: ByteArray): MidadSpecimensPack {
+        val hdr = Cursor(bytes)
+        val magic = hdr.magic()
+        require(magic == "MSPC") { "Expected MSPC, got $magic" }
+        val ver = hdr.u16()
+        require(ver == 1) { "Unsupported MSPC version $ver" }
+        val flags = hdr.u8()
+        hdr.u32() // rawLen
+        val c = if ((flags and 1) != 0) Cursor(brotliDecompressPlatform(hdr.rest())) else hdr
+
+        val count = c.u16()
+        val entries = ArrayList<MidadSpecimenEntry>(count)
+        for (i in 0 until count) {
+            val kind = c.u8()
+            val id = c.str()
+            val scriptCode = c.str()
+            val mapLen = c.u32()
+            val mapBytes = c.slice(mapLen)
+            val magLen = c.u32()
+            val magBytes = c.slice(magLen)
+            val page = decodeMap3(mapBytes, runs = null)
+            val table = decodeMag5(magBytes)
+            entries.add(MidadSpecimenEntry(kind, id, scriptCode, page, table))
+        }
+
+        val tajCount = c.u16()
+        val tajMap = HashMap<String, MidadTajweedPack>(tajCount)
+        for (i in 0 until tajCount) {
+            val sc = c.str()
+            val tLen = c.u32()
+            val masBytes = c.slice(tLen)
+            tajMap[sc] = decodeMas1(masBytes)
+        }
+        return MidadSpecimensPack(ver, entries, tajMap)
+    }
 }

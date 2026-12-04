@@ -1205,7 +1205,7 @@ object MidadLayoutEngine {
         val boxT = transformY(w.minY)
         val boxB = transformY(w.maxY)
 
-        val spans = if (tajweed != null && w.wordPos > 0) {
+        val spans = if (tajweed != null && w.tokenType != MidadTokenType.AYAH_MARKER && w.wordPos > 0) {
             tajweed.spansFor(w.surahNo, w.ayahNo, w.wordPos)
         } else {
             emptyList()
