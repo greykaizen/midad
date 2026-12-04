@@ -985,7 +985,7 @@ object MidadLayoutEngine {
                     audioProgress = audioProg, rootMatch = rootMatch, riwayahDiff = riwayahDiff,
                 )
 
-                val spans = if (tajweed != null) tajweed.spansFor(tok.surah, tok.ayah, tok.wordPos) else emptyList()
+                val spans = spansForToken(tajweed, tok.surah, tok.ayah, tok.wordPos, tok.type)
                 var penX = wordLeftPx
                 var firstRule = 0
                 for (st in tok.uniq.steps) {
@@ -1205,11 +1205,7 @@ object MidadLayoutEngine {
         val boxT = transformY(w.minY)
         val boxB = transformY(w.maxY)
 
-        val spans = if (tajweed != null && w.tokenType != MidadTokenType.AYAH_MARKER && w.wordPos > 0) {
-            tajweed.spansFor(w.surahNo, w.ayahNo, w.wordPos)
-        } else {
-            emptyList()
-        }
+        val spans = spansForToken(tajweed, w.surahNo, w.ayahNo, w.wordPos, w.tokenType)
         val audioProg = resolveAudioProgress(w.surahNo, w.ayahNo, w.wordPos, options)
         val rootMatch = isRootMatch(w.surahNo, w.ayahNo, w.wordPos, options)
         val riwayahDiff = options.compareRiwayah?.let { options.studyPack?.diffKindForWord(it, w.surahNo, w.ayahNo, w.wordPos) } ?: 0
@@ -1436,6 +1432,23 @@ object MidadLayoutEngine {
             return options.theme.harakatHex
         }
         return options.theme.inkHex
+    }
+
+    private fun spansForToken(
+        tajweed: MidadTajweedPack?,
+        surahNo: Int,
+        ayahNo: Int,
+        wordPos: Int,
+        tokenType: MidadTokenType,
+    ): List<MidadTajweedSpan> {
+        if (tajweed == null || wordPos <= 0) return emptyList()
+        val raw = tajweed.spansFor(surahNo, ayahNo, wordPos)
+        if (tokenType == MidadTokenType.AYAH_MARKER) {
+            // Only keep spans for multi-layer COLR medallions (e.g. kfqpc_v4 backing/ring layers ruleId >= 11);
+            // skip accidental word-pos collisions on monochrome/canonical Class B rosettes.
+            return if (raw.any { it.ruleId >= 11 }) raw else emptyList()
+        }
+        return raw
     }
 
     private fun pickRuleId(spans: List<MidadTajweedSpan>, charStart: Int, charEnd: Int): Int {

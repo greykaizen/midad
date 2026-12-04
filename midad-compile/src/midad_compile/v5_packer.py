@@ -241,6 +241,8 @@ def upgrade_juz_mushaf_v5(edition_id: str, packs_dir: Path = PACKS_DIR, *, block
 
     core_v5_bytes = encode_mag5(quant, upem, asc, desc, core_atoms, [], [], compress=True)
     (mdir / "core_masters_v5.midad").write_bytes(core_v5_bytes)
+    mas = decode_mas1((mdir / "spans.midad").read_bytes()) if (mdir / "spans.midad").exists() else None
+    spans_src = mas["groups"] if mas is not None else {}
 
     # Load all juz pages into page-indexed structures cleanly
     page_records: dict[int, tuple[int, list, bytes, bytes, bytes]] = {}
@@ -273,9 +275,14 @@ def upgrade_juz_mushaf_v5(edition_id: str, packs_dir: Path = PACKS_DIR, *, block
         blk_local_atoms: list[MagAtom] = []
         blk_local_remap: dict[tuple[int, int], int] = {}
         blk_page_entries: list[tuple[int, bytes, bytes, bytes]] = []
+        span_set: set[tuple[int, int, int]] = set()
 
         for pno in chunk_pnos:
             jno, j_pool, mp_b, mg_b, qv_b = page_records[pno]
+            if spans_src:
+                mp_dec = decode_map_any(mp_b)
+                for w in mp_dec["words"]:
+                    span_set.add((w["surah_no"], w["ayah_no"], w["word_pos"]))
             parsed_pg = _parse_mag3_or_4_full(mg_b, dict_bytes=None)
             new_refs_all: list[list[Mag3AtomRef]] = []
             for rlist in parsed_pg["glyph_refs"]:
@@ -309,12 +316,20 @@ def upgrade_juz_mushaf_v5(edition_id: str, packs_dir: Path = PACKS_DIR, *, block
             )
             blk_page_entries.append((pno, mp_b, mag5_pg_raw, qv_b))
 
+        local_spans: list[tuple[int, int, int, int, int, int]] | None = None
+        if spans_src and span_set:
+            local_spans = []
+            for key in sorted(span_set):
+                for cs, ce, rid in spans_src.get(key, ()):
+                    local_spans.append((key[0], key[1], key[2], cs, ce, rid))
+
         raw_blk = encode_mblk5(
             b_idx,
             0,
             quant,
             blk_local_atoms,
             blk_page_entries,
+            class_b_spans=local_spans,
             compress=False,
         )
         raw_jobs.append((b_idx, raw_blk))
