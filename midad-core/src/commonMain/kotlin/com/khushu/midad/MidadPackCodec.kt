@@ -1335,10 +1335,13 @@ object MidadPackCodec {
         )
     }
 
-    fun decodeMar1(bytes: ByteArray): MidadWordRunPack {
+    fun decodeMar1(
+        bytes: ByteArray,
+        mst2Resolver: ((String) -> MidadScriptTable?)? = null,
+    ): MidadWordRunPack {
         if (bytes.size >= 4 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'A'.code.toByte() && bytes[2] == 'R'.code.toByte()) {
             when (bytes[3].toInt().toChar()) {
-                '3' -> return decodeMar3(bytes)
+                '3' -> return decodeMar3(bytes, mst2Resolver = mst2Resolver)
                 '2' -> return decodeMar2(bytes)
             }
         }
@@ -1538,6 +1541,7 @@ object MidadPackCodec {
         bytes: ByteArray,
         sharedStrings: List<String>? = null,
         mst2: MidadScriptTable? = null,
+        mst2Resolver: ((String) -> MidadScriptTable?)? = null,
     ): MidadWordRunPack {
         val hdr = Cursor(bytes)
         val magic = hdr.magic()
@@ -1565,7 +1569,8 @@ object MidadPackCodec {
         val ayahCnt = c.u32()
 
         val resolvedMst2 = mst2 ?: if ((useShared || omitToks) && sharedStrings == null) {
-            loadBundledMst2Platform(scriptCode)?.let { decodeMst2(it) }
+            mst2Resolver?.invoke(scriptCode)
+                ?: loadBundledMst2Platform(scriptCode)?.let { decodeMst2(it) }
         } else {
             null
         }
