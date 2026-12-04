@@ -26,9 +26,9 @@
     "coreAtomsBytes": 455131,
     "zdictBytes": 65536,
     "coreMastersV5Bytes": 391528,
-    "blocksV5TotalBytes": 33449328,
-    "b001Bytes": 176892,
-    "v5TotalBytes": 33840856
+    "blocksV5TotalBytes": 33661552,
+    "b001Bytes": 178147,
+    "v5TotalBytes": 34053080
   },
   "chunkMode": "mblk5_4p",
   "masterAtomCount": 182968,
